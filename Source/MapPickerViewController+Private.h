@@ -73,6 +73,9 @@ typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpo
 @property (nonatomic, strong) UIButton *speedButton;
 @property (nonatomic, strong) NSArray<UIButton *> *speedChips;
 @property (nonatomic, strong) UIStackView *speedRow;
+@property (nonatomic, strong) UIButton *drawPathButton;
+// The drift pattern the next run of the draft plays with, so its trip time is the one shown.
+@property (nonatomic) NSUInteger draftVariationSeed;
 @property (nonatomic, strong) UILabel *progressPercentLabel;
 @property (nonatomic, strong) UIView *progressPanel;
 @property (nonatomic, strong) UIButton *buildRouteButton;
@@ -149,6 +152,7 @@ typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpo
 - (void)updatePlayback;
 - (void)importMapLinkText:(NSString *)text;
 - (void)endpointChanged;
+- (void)updateEndpointHint;
 - (void)moveStop:(LSStopAnnotation *)stop to:(CLLocationCoordinate2D)coordinate name:(NSString *)name;
 - (UIMenu *)importMenu;
 - (void)openTrackFile;
@@ -164,6 +168,27 @@ typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpo
 // The name prompt Save route and Rename share; save gets a valid name and says if it was kept.
 - (void)promptRouteName:(NSString *)name title:(NSString *)title button:(NSString *)button save:(BOOL (^)(NSString *name))save;
 - (void)nameNewRoute:(LSRoute *)route;
+// The points drawn between two places of the draft (#34). The leg between them becomes a direct
+// one; the route is built again by rebuildAfterDrawing.
+// NO when that changes nothing.
+- (BOOL)storeDrawnPoints:(NSData *)points from:(MKPointAnnotation *)from to:(MKPointAnnotation *)to;
+- (void)rebuildAfterDrawing;
+- (void)setRouteLineDimmed:(BOOL)dimmed;
+@end
+
+// Drawing a leg on the map, tap by tap, for paths no street follows: inside a building, across a
+// field (#34; MapPickerViewController+Draw.m). The points belong to the leg, they are not stops.
+@interface MapPickerViewController (LSRouteDraw)
+@property (nonatomic, readonly) BOOL isDrawingPath;
+- (void)beginDrawingFrom:(MKPointAnnotation *)from to:(MKPointAnnotation *)to points:(nullable NSData *)points title:(NSString *)title;
+- (void)addDrawnPoint:(CLLocationCoordinate2D)coordinate;
+// Ends drawing and keeps the points, without building the route. NO when nothing changed.
+- (BOOL)keepDrawing;
+// Ends drawing, keeps the points and builds the route.
+- (void)finishDrawing;
+// Puts the line being drawn on a new map view.
+- (void)refreshDrawing;
+- (nullable MKOverlayRenderer *)drawRendererForOverlay:(id<MKOverlay>)overlay;
 @end
 
 @interface MapPickerViewController (LSBookmarksUI)
@@ -197,6 +222,8 @@ typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpo
 // keeps the segmented control in sync, rebuilds the workspace and moves VoiceOver focus to it.
 // Call it instead of setting `tab` directly; set the selection after it returns.
 - (void)showTab:(LSPickerTab)tab animated:(BOOL)animated;
+// Shows or hides the hint pill over the map for the tab and what taps do there.
+- (void)updateMapHint;
 // The floating footer glass, for LSShowToastAbove / LSShowActionToast so a toast sits just
 // above it; nil while the footer is hidden (the toast then sits above the safe area).
 - (nullable UIView *)toastAnchorView;
@@ -262,6 +289,15 @@ typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpo
 @property (nonatomic) NSUInteger milestoneStops;
 @property (nonatomic) BOOL milestoneHalfway;
 @property (nonatomic) BOOL milestoneArrived;
+@end
+@interface MapPickerViewController () // Drawing a leg (#34; MapPickerViewController+Draw.m)
+@property (nonatomic, strong, nullable) NSMutableData *drawPoints;   // nil unless drawing.
+@property (nonatomic, strong, nullable) MKPointAnnotation *drawFrom;
+@property (nonatomic, strong, nullable) MKPointAnnotation *drawTo;
+@property (nonatomic, strong, nullable) id<MKOverlay> drawOverlay;
+@property (nonatomic, strong, nullable) UIView *drawBar;
+@property (nonatomic, strong, nullable) UILabel *drawLabel;
+@property (nonatomic, strong, nullable) UIButton *drawUndoButton;
 @end
 @interface MapPickerViewController (LSRouteMapStyle)
 // Called by the map delegate in MapPickerViewController.m. Return nil to use the default renderer.

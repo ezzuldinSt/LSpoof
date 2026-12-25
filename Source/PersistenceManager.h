@@ -21,10 +21,16 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL keepLastSpoof;
 @property (nonatomic, assign) BOOL showRealLocation;
 @property (nonatomic, assign) BOOL showFloatingButton;
+// An LSUnitPreference value: what speeds and distances are shown in.
+@property (nonatomic, assign) NSInteger unitPreference;
 // Route playback preferences.
 @property (nonatomic, assign) BOOL smoothMotion;
 @property (nonatomic, assign) NSInteger accelerationProfile;
 @property (nonatomic, assign) double stopDwell;
+// 0 exact to 5 loose: how much the speed drifts while a route plays.
+@property (nonatomic, assign) NSInteger speedVariation;
+// NO until a variation (off included) is chosen or restored.
+@property (nonatomic, readonly) BOOL speedVariationWasChosen;
 @property (nonatomic, assign) BOOL continueInBackground;
 // Wander radius for the held location when it came from a saved place with its own
 // radius: NAN uses the global setting, 0 turns wandering off, otherwise meters.

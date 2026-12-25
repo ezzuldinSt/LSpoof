@@ -6,6 +6,7 @@
 #import "LSCoordinateEntryController.h"
 #import "LSScheduler.h"
 #import "LSScheduleViewController.h"
+#import "LSUnits.h"
 
 @implementation LSStartAnnotation @end
 @implementation LSDestinationAnnotation @end
@@ -1228,6 +1229,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     if (self.routeStops.count) [self.mapView addAnnotations:self.routeStops];
     if (self.routePolyline) [self.mapView addOverlay:self.routePolyline];
     if (self.radiusCircle) [self.mapView addOverlay:self.radiusCircle];
+    [self refreshDrawing];
     if (savedRegion) [self.mapView setRegion:*savedRegion animated:NO];
     else if (self.hasSelection) [self.mapView setRegion:MKCoordinateRegionMakeWithDistance(self.selectedCoordinate, 2000, 2000) animated:NO];
     [self installCompass];
@@ -1473,6 +1475,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     if (then) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), handOff);
 }
 - (void)assignMapEndpoint:(CLLocationCoordinate2D)coordinate {
+    if (self.isDrawingPath) { [self addDrawnPoint:coordinate]; return; }
     LSEndpoint endpoint = self.endpoint;
     [self assignEndpoint:endpoint coordinate:coordinate name:@"Map point"];
     // Tapping From and then To is the common flow; without this every tap kept moving From.
@@ -1616,7 +1619,8 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
 - (void)updateMapHint {
     BOOL location = self.tab == LSPickerTabLocation;
     // Route always shows what the next tap sets; Location teaches once and then gets out of the way.
-    BOOL show = self.tab == LSPickerTabRoute || (location && !self.locationHintDone);
+    // While a path is drawn, the drawing bar takes its place.
+    BOOL show = (self.tab == LSPickerTabRoute && !self.isDrawingPath) || (location && !self.locationHintDone);
     if (location && ![self.mapHintLabel.text isEqualToString:kLSLocationHint]) self.mapHintLabel.text = kLSLocationHint;
     self.mapHintView.hidden = !show;
     if (show) { self.mapHintView.alpha = 1; self.mapHintView.transform = CGAffineTransformIdentity; }
@@ -1642,6 +1646,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     if (tab < LSPickerTabLocation || tab > LSPickerTabSaved) return;
     LSPickerTab previous = self.tab;
     self.selectionRevision++;
+    if (tab != self.tab) [self finishDrawing];
     [self cancelDirections];
     self.tab = tab;
     if (self.tabs.selectedSegmentIndex != tab) self.tabs.selectedSegmentIndex = tab;
@@ -1704,7 +1709,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
             if (![puck.accessibilityLabel isEqualToString:label]) puck.accessibilityLabel = label;
         }
         // Keep the moving point in the uncovered part of the map while watching a route play.
-        if (mode == LSSessionModeMoving && self.tab == LSPickerTabRoute && !self.mapContainer.isHidden) {
+        if (mode == LSSessionModeMoving && self.tab == LSPickerTabRoute && !self.mapContainer.isHidden && !self.isDrawingPath) {
             CGRect visible = UIEdgeInsetsInsetRect(self.mapView.bounds, [self mapObscuredInsets]);
             CGRect comfortable = CGRectInset(visible, visible.size.width * 0.1, visible.size.height * 0.1);
             CGPoint point = [self.mapView convertCoordinate:snapshot.location.coordinate toPointToView:self.mapView];
@@ -1745,7 +1750,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
         NSString *name = LSSessionController.shared.retainedRoute.name;
         title = name.length ? name : @"Route";
         detail = [NSString stringWithFormat:@"%@ done", [self percentText:floor(progress * 100) / 100]];
-        if (total > 0) detail = [detail stringByAppendingFormat:@" · %@ to go", [self distanceText:MAX(0, total - engine.distanceCovered)]];
+        if (total > 0) detail = [detail stringByAppendingFormat:@" · %@ to go", LSDistanceText(total - engine.distanceCovered, NO)];
         spoken = detail;
     }
     BOOL animated = self.view.window != nil;
@@ -1785,15 +1790,6 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
         formatter.maximumFractionDigits = 0;
     });
     return [formatter stringFromNumber:@(fraction)] ?: @"";
-}
-- (NSString *)distanceText:(CLLocationDistance)meters {
-    static MKDistanceFormatter *formatter;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        formatter = [[MKDistanceFormatter alloc] init];
-        formatter.unitStyle = MKDistanceFormatterUnitStyleAbbreviated;
-    });
-    return [formatter stringFromDistance:meters];
 }
 - (NSString *)appliedPlaceName {
     PersistenceManager *store = PersistenceManager.shared;
@@ -2198,6 +2194,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     if (notice) [self showMessage:notice symbol:@"clock.badge.exclamationmark.fill"];
 }
 - (void)openSchedule {
+    [self finishDrawing];
     LSScheduleViewController *controller = [[LSScheduleViewController alloc] init];
     if (self.tab == LSPickerTabRoute && self.fetchedRoute && !self.directions) {
         LSRoute *route = self.fetchedRoute;
@@ -2317,13 +2314,14 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     __weak typeof(self) weakSelf = self;
     settings.didSave = ^{
         typeof(self) self = weakSelf;
-        [self updateRadiusPreview]; [self updateRealLocation]; [self refreshSession];
+        // The rows and the planner show the chosen units.
+        [self reloadSavedPlaces]; [self updateRouteUI]; [self updateRadiusPreview]; [self updateRealLocation]; [self refreshSession];
         [self showMessage:@"Settings saved." symbol:@"checkmark.circle.fill"];
     };
     settings.didRestore = ^(NSString *message) {
         typeof(self) self = weakSelf;
         self.appliedName = nil;
-        [self reloadSavedPlaces]; [self updateRadiusPreview]; [self updateRealLocation]; [self refreshSession];
+        [self reloadSavedPlaces]; [self updateRouteUI]; [self updateRadiusPreview]; [self updateRealLocation]; [self refreshSession];
         if (self.hasSelection && self.tab == LSPickerTabLocation) [self renderSelectedLocation];
         [self showMessage:message symbol:@"arrow.counterclockwise.circle.fill"];
     };

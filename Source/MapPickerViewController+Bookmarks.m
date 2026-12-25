@@ -3,6 +3,7 @@
 #import "LSMapLinks.h"
 #import "LSPlaceSearchController.h"
 #import "LSTrackIO.h"
+#import "LSUnits.h"
 
 // Row identities, so list changes animate as inserts, deletes and moves instead of a reload.
 // "s|" is a saved place, "t|" a saved route, "r|" a recent location, "p|" a placeholder row.
@@ -46,17 +47,6 @@ static NSString *LSSavedAgo(NSDate *date) {
     });
     if (fabs(date.timeIntervalSinceNow) < 60) return @"just now";
     return [formatter localizedStringForDate:date relativeToDate:NSDate.date];
-}
-static NSString *LSSavedDistance(CLLocationDistance meters, BOOL spoken) {
-    static MKDistanceFormatter *brief, *full;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        brief = [[MKDistanceFormatter alloc] init];
-        brief.unitStyle = MKDistanceFormatterUnitStyleAbbreviated;
-        full = [[MKDistanceFormatter alloc] init];
-        full.unitStyle = MKDistanceFormatterUnitStyleFull;
-    });
-    return [spoken ? full : brief stringFromDistance:meters];
 }
 static NSString *LSSavedCapitalized(NSString *text) {
     return text.length ? [[text substringToIndex:1].uppercaseString stringByAppendingString:[text substringFromIndex:1]] : text;
@@ -1232,8 +1222,8 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     if (active) [spoken addObject:@"Applied now"];
     if (!active && CLLocationCoordinate2DIsValid(self.savedReferenceCoordinate)) {
         CLLocationDistance meters = LSSavedDistanceBetween(self.savedReferenceCoordinate, coordinate);
-        [line addObject:[NSString stringWithFormat:@"%@ away", LSSavedDistance(meters, NO)]];
-        [spoken addObject:[NSString stringWithFormat:@"%@ from the applied location", LSSavedDistance(meters, YES)]];
+        [line addObject:[NSString stringWithFormat:@"%@ away", LSDistanceText(meters, NO)]];
+        [spoken addObject:[NSString stringWithFormat:@"%@ from the applied location", LSDistanceText(meters, YES)]];
     }
     if (date) {
         NSString *ago = LSSavedAgo(date);
@@ -1868,7 +1858,7 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
 // "8.5 km · 2 stops · saved 3 days ago"
 - (NSString *)savedRouteSummary:(LSRouteArchive *)route spoken:(BOOL)spoken {
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
-    if (route.distance > 0) [parts addObject:LSSavedDistance(route.distance, spoken)];
+    if (route.distance > 0) [parts addObject:LSDistanceText(route.distance, spoken)];
     NSUInteger stops = route.plannedStopCount;
     if (stops) [parts addObject:stops == 1 ? @"1 stop" : [NSString stringWithFormat:@"%lu stops", (unsigned long)stops]];
     if (route.fromTrack) {
@@ -1889,7 +1879,7 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     return [NSString stringWithFormat:@"%@ %@ %@", route.places.firstObject.name, rtl ? @"←" : @"→", route.places.lastObject.name];
 }
 - (void)configureSavedRouteCell:(LSSavedRowCell *)cell route:(LSRouteArchive *)route key:(NSString *)key {
-    NSString *symbol = route.fromTrack ? @"point.topleft.down.to.point.bottomright.curvepath" : ([route.path isEqualToString:@"driving"] ? @"car.fill" : @"figure.walk");
+    NSString *symbol = route.fromTrack ? @"point.topleft.down.to.point.bottomright.curvepath" : ([route.path isEqualToString:@"driving"] ? @"car.fill" : ([route.path isEqualToString:@"direct"] ? @"scribble" : @"figure.walk"));
     [cell setBadgeSymbol:symbol color:LSRouteColor() muted:NO];
     NSString *filter = [self savedFilterText];
     [cell setTitle:route.name color:UIColor.labelColor match:LSSavedMatchRange(route.name, filter, YES)];

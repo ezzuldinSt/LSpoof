@@ -1,6 +1,7 @@
 #include "RouteMotion.h"
 #include "RouteGeometry.h"
 #include <math.h>
+#include <stdint.h>
 
 static const double kLSPi = 3.14159265358979323846;
 // Fast enough for 500 km/h, and slow enough that "moving" never rounds to standing still.
@@ -32,16 +33,52 @@ size_t LSMotionLegAt(const LSMotionRoute *route, double covered) {
 }
 
 LSMotionKind LSMotionKindForKmh(double kmh) {
-    return kmh <= 7.0 ? LSMotionKindWalking : (kmh <= 25.0 ? LSMotionKindCycling : LSMotionKindDriving);
+    if (kmh <= 7.0) return LSMotionKindWalking;
+    if (kmh <= 14.0) return LSMotionKindRunning;
+    return kmh <= 25.0 ? LSMotionKindCycling : LSMotionKindDriving;
+}
+
+static bool LSOnFoot(LSMotionKind kind) {
+    return kind == LSMotionKindWalking || kind == LSMotionKindRunning;
+}
+
+double LSMotionVariationForLevel(int level) {
+    static const double amounts[] = {0.0, 0.03, 0.06, 0.10, 0.15, 0.22};
+    return amounts[level < 0 ? 0 : (level > 5 ? 5 : level)];
+}
+
+// A value from -1 to 1 for a whole number, scrambled so neighbours are unrelated (splitmix64).
+static double LSLatticeValue(int64_t cell, unsigned seed) {
+    uint64_t x = (uint64_t)cell * 0x9E3779B97F4A7C15u + ((uint64_t)seed + 1u) * 0xD1B54A32D192ED03u;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9u;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBu;
+    x ^= x >> 31;
+    return (double)(x >> 11) / 4503599627370496.0 - 1.0;
+}
+
+static double LSSmoothNoise(double position, unsigned seed) {
+    double cell = floor(position), t = position - cell;
+    double a = LSLatticeValue((int64_t)cell, seed), b = LSLatticeValue((int64_t)cell + 1, seed);
+    return a + (b - a) * t * t * (3.0 - 2.0 * t);
+}
+
+double LSMotionVariationAt(double covered, double length, unsigned seed) {
+    if (!isfinite(covered)) return 0.0;
+    double scale = isfinite(length) && length > 0.0 ? length : 100.0;
+    // A slow drift with a quicker, smaller one on top, so it has no rhythm to notice.
+    return 0.7 * LSSmoothNoise(covered / scale, seed) + 0.3 * LSSmoothNoise(covered / (scale * 0.31), seed ^ 0x5A17u);
 }
 
 void LSMotionApplyPhysics(LSMotionParams *params, LSMotionKind kind, int profile) {
     if (!params) return;
     switch (kind) {
         case LSMotionKindWalking: params->acceleration = 0.6; params->deceleration = 1.0; params->lateralAcceleration = 1.5; params->minimumCornerSpeed = 0.8; break;
+        case LSMotionKindRunning: params->acceleration = 1.0; params->deceleration = 1.6; params->lateralAcceleration = 2.0; params->minimumCornerSpeed = 1.5; break;
         case LSMotionKindCycling: params->acceleration = 0.9; params->deceleration = 2.0; params->lateralAcceleration = 2.0; params->minimumCornerSpeed = 2.0; break;
         default: params->acceleration = 2.2; params->deceleration = 3.0; params->lateralAcceleration = 2.8; params->minimumCornerSpeed = 3.0; break;
     }
+    // About half a minute at the kind's usual speed.
+    params->variationLength = kind == LSMotionKindWalking ? 40.0 : (kind == LSMotionKindRunning ? 90.0 : (kind == LSMotionKindCycling ? 130.0 : 400.0));
     double scale = profile == 0 ? 0.6 : (profile == 2 ? 1.6 : 1.0);
     double lateral = profile == 0 ? 0.85 : (profile == 2 ? 1.2 : 1.0);
     params->acceleration *= scale;
@@ -63,6 +100,7 @@ void LSMotionFillLegs(LSMotionLeg *legs, size_t count, const double *ends, const
             leg.deceleration = physics.deceleration;
             leg.lateralAcceleration = physics.lateralAcceleration;
             leg.minimumCornerSpeed = physics.minimumCornerSpeed;
+            leg.variationLength = physics.variationLength;
         }
         if (index + 1 < count) {
             // Getting out of the car: smooth motion comes to rest where the kind of movement
@@ -70,7 +108,8 @@ void LSMotionFillLegs(LSMotionLeg *legs, size_t count, const double *ends, const
             bool nextOwn = isfinite(ownKmh[index + 1]) && ownKmh[index + 1] > 0.0;
             LSMotionKind here = own ? LSMotionKindForKmh(ownKmh[index]) : routeKind;
             LSMotionKind there = nextOwn ? LSMotionKindForKmh(ownKmh[index + 1]) : routeKind;
-            leg.haltAtEnd = here != there || paths[index] != paths[index + 1];
+            bool otherStreets = paths[index] != 0 && paths[index + 1] != 0 && paths[index] != paths[index + 1];
+            leg.haltAtEnd = otherStreets || (here != there && !(LSOnFoot(here) && LSOnFoot(there)));
         }
         legs[index] = leg;
     }
@@ -90,6 +129,7 @@ LSMotionParams LSMotionParamsForLeg(const LSMotionRoute *route, const LSMotionPa
     if (leg->deceleration > 0.0) result.deceleration = leg->deceleration;
     if (leg->lateralAcceleration > 0.0) result.lateralAcceleration = leg->lateralAcceleration;
     if (leg->minimumCornerSpeed > 0.0) result.minimumCornerSpeed = leg->minimumCornerSpeed;
+    if (leg->variationLength > 0.0) result.variationLength = leg->variationLength;
     return result;
 }
 
@@ -109,6 +149,8 @@ double LSMotionDwellForStop(const LSMotionRoute *route, const LSMotionParams *pa
     if (!route || !params || index >= route->stopCount) return 0.0;
     double dwell = route->stopDwell ? route->stopDwell[index] : -1.0;
     if (!isfinite(dwell)) return 0.0;
+    double own = dwell < 0.0 && route->stopWait ? route->stopWait[index] : -1.0;
+    if (isfinite(own) && own >= 0.0) return own;
     if (dwell < 0.0) return isfinite(params->defaultDwell) && params->defaultDwell > 0.0 ? params->defaultDwell : 0.0;
     if (!params->useRecordedPace) return 0.0;
     double multiplier = isfinite(params->paceMultiplier) && params->paceMultiplier > 0.0 ? params->paceMultiplier : 1.0;
@@ -116,8 +158,11 @@ double LSMotionDwellForStop(const LSMotionRoute *route, const LSMotionParams *pa
 }
 
 double LSMotionCruise(const LSMotionRoute *route, const LSMotionParams *params, const LSMotionState *state) {
-    double base = LSMotionParamsForLeg(route, params, state->leg).cruiseSpeed;
-    double cruise = isfinite(base) ? base : kLSMinimumSpeed;
+    LSMotionParams leg = LSMotionParamsForLeg(route, params, state->leg);
+    double cruise = isfinite(leg.cruiseSpeed) ? leg.cruiseSpeed : kLSMinimumSpeed;
+    if (!params->useRecordedPace && params->variation > 0.0) {
+        cruise *= 1.0 + fmin(params->variation, 0.5) * LSMotionVariationAt(state->covered, leg.variationLength, params->variationSeed);
+    }
     if (params->useRecordedPace && route->recordedSpeed && route->count >= 2) {
         size_t index = state->segment < route->count ? state->segment : route->count - 1;
         if (index == 0) index = 1;
@@ -203,7 +248,9 @@ double LSMotionStep(const LSMotionRoute *route, const LSMotionParams *params, LS
         LSMotionParams leg = LSMotionParamsForLeg(route, params, state->leg);
         double acceleration = leg.acceleration > 0.0 ? leg.acceleration : 1.0;
         double deceleration = leg.deceleration > 0.0 ? leg.deceleration : 1.0;
-        double step = params->smooth ? fmin(remaining, substep) : remaining;
+        // A drifting speed is followed in small steps too, or a long step would miss the drift.
+        bool drifting = params->variation > 0.0 && !params->useRecordedPace;
+        double step = params->smooth || drifting ? fmin(remaining, substep) : remaining;
         double cruise = LSMotionCruise(route, params, state);
         if (params->smooth) {
             double limit = LSBrakingLimit(route, params, &leg, state, cruise);

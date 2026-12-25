@@ -9,8 +9,17 @@ typedef NS_ENUM(NSInteger, LSTransportMode) {
     LSTransportModeWalking,
     LSTransportModeCycling,
     LSTransportModeDriving,
-    LSTransportModeCustom
+    LSTransportModeCustom,
+    // After Custom: schedules store these numbers.
+    LSTransportModeJogging,
+    LSTransportModeRunning
 };
+// A preset's speed in km/h (walk 5, jog 8, run 12, bike 15, drive 50), or NAN for Custom.
+FOUNDATION_EXPORT double LSPresetSpeedKmh(LSTransportMode mode);
+// The preset a speed belongs to, else Custom.
+FOUNDATION_EXPORT LSTransportMode LSTransportModeForKmh(double kmh);
+// A random pattern for a varying speed, never 0.
+FOUNDATION_EXPORT NSUInteger LSNewVariationSeed(void);
 
 typedef NS_ENUM(NSInteger, LSAccelerationProfile) {
     LSAccelerationGentle,
@@ -28,7 +37,11 @@ typedef NS_ENUM(NSInteger, LSAccelerationProfile) {
 // Follow a recorded track's own timing, scaled by paceMultiplier.
 @property (nonatomic) BOOL recordedPace;
 @property (nonatomic) double paceMultiplier;
-// Preset speeds (5, 15, 50 km/h) map to walking, cycling and driving.
+// 0 to 5: how much the speed drifts around the one set, like a person's pace. Not used with
+// recordedPace. The seed picks the pattern; the session gives each new run its own.
+@property (nonatomic) NSInteger variation;
+@property (nonatomic) NSUInteger variationSeed;
+// Preset speeds map to their modes.
 + (instancetype)optionsWithSpeedKmh:(double)kmh;
 - (double)speedKmh;
 - (double)speedMetersPerSecond;

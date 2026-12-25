@@ -4,6 +4,7 @@
 #import "PersistenceManager.h"
 #import "SessionController.h"
 #import "LSUI.h"
+#import "LSUnits.h"
 #import <objc/runtime.h>
 
 // An opener window never becomes key and only its actual button receives touches,
@@ -114,7 +115,7 @@ static NSString *LSOpenerSpeedText(void) {
     LSPlaybackOptions *options = engine.options;
     return options.recordedPace && engine.route.hasTiming
         ? [NSString stringWithFormat:@"Recorded pace ×%@", LSFormatDecimal(options.paceMultiplier, 2)]
-        : [NSString stringWithFormat:@"%@ km/h", LSFormatDecimal(engine.setSpeedKmh, 0)];
+        : LSSpeedText(engine.setSpeedKmh);
 }
 static NSString * _Nullable LSOpenerDuration(NSTimeInterval seconds, BOOL spoken) {
     if (!isfinite(seconds) || seconds <= 0) return nil;

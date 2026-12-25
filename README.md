@@ -11,7 +11,7 @@
 
 <h3>Choose where a sideloaded iOS app thinks you are.</h3>
 
-Hold one spot, play a route at walking or driving speed, and keep the places you use one swipe away,<br>all from a picker that floats inside the app.
+Hold one spot, play a route on foot, by bike or by car, and keep the places you use one swipe away,<br>all from a picker that floats inside the app.
 
 <a href="https://github.com/ezzuldinSt/LSpoof/releases/latest/download/LocationSpoofer.dylib"><img alt="Download LocationSpoofer.dylib" src="assets/readme/badges/download.svg"></a>
 
@@ -22,7 +22,7 @@ Hold one spot, play a route at walking or driving speed, and keep the places you
 <br>
 
 > [!TIP]
-> **New in 1.5:** routes now **resume after a relaunch**, you can **save named routes**, and each leg of a route can **walk or drive at its own speed**. One-shot location requests are answered right away, even indoors, and Google Maps share links work again.
+> **New in 1.6:** **Jog** and **Run**, a **speed that varies** like a person's, **direct paths you can draw on the map** (indoors too), a **wait of its own for each stop** such as a gate, **miles and mph**, and one-tap **My real location** and **Applied location** when you choose a place.
 
 ## ✨ What it does
 
@@ -37,13 +37,13 @@ Search, tap the map, type coordinates or paste a map link. The app sees you ther
 <td width="33%" valign="top">
 
 ### 🗺️ Routes with stops
-Up to 10 stops. Walk, bike or drive, and give each leg its own path and speed.
+Up to 10 stops. Walk, run, bike or drive, follow the streets or draw your own path, and give each leg its own way.
 
 </td>
 <td width="33%" valign="top">
 
 ### 🎢 Motion that looks real
-Smooth speed-ups, braking for corners and stops, and waits at each stop.
+Smooth speed-ups, braking for corners and stops, a pace that varies, and waits at each stop.
 
 </td>
 </tr>
@@ -178,6 +178,7 @@ The picker has three tabs: **Location** for one spot, **Route** for a trip, and 
 - **The map fills the picker**, with the header, the place card and the buttons floating over it on glass (Liquid Glass on iOS 26, a blur before that).
 - **The header shows what is applied now**, separately from the spot you're looking at. Touch and hold it to copy the coordinates being held.
 - **Search suggests places as you type**, with the matching text in bold and the distance and direction from the centre of the map. Before you type, it offers categories: Coffee, Restaurants, Hotels, Parks and more.
+  - **My real location** finds where the phone really is, using the access the app already has, and **Applied location** is the spot the app sees now. Both work for a location, From, To and stops, and say why when there is nothing to use.
   - Pasted coordinates or a map link turn into a **Use …** row.
   - When nothing is found, **Search a wider area** tries again over a bigger region.
 - **Pins:** tap the map to drop one (double-tap still zooms), and drag a pin to move it. A dropped pin gets the street name when one is found.
@@ -193,8 +194,8 @@ The picker has three tabs: **Location** for one spot, **Route** for a trip, and 
 <p align="center"><img src="assets/readme/guide-route.svg" width="100%" alt="Guide: set From and To and add stops, choose a walking or driving path, pick a speed and motion, then start the route."></p>
 
 1. **Set From and To.** Search, use coordinates or a saved place, or tap the map. **Map taps set** (From / Stop / To) decides what the next tap fills in. Add up to **10 stops** in between.
-2. **Pick the path:** **Walking path** or **Driving path**. Each leg between stops can have its own.
-3. **Pick the speed and motion:** Walk (5 km/h), Bike (15 km/h), Drive (50 km/h) or a custom speed, then **Steady speed** or **Smooth**.
+2. **Pick the path:** **Walking**, **Driving** or **Direct**. Each leg between stops can have its own.
+3. **Pick the speed and motion:** Walk (5 km/h), Jog (8), Run (12), Bike (15), Drive (50) or a custom speed, then **Steady speed** or **Smooth**, and how much the speed varies.
 4. **Tap Start route** (or **Replace with this route** when something is already applied).
 
 While it plays, the top of the Route tab shows the **time left**, your speed, the arrival time and a progress bar with the stops marked. **Slower** and **Faster** change the speed live.
@@ -205,18 +206,21 @@ While it plays, the top of the Route tab shows the **time left**, your speed, th
 <br>
 
 - **Stops:** each stop's menu can change it, move it earlier or later, or remove it. Pins can be dragged, and **Reverse the route** flips From, To and the stops.
-- **Paths:** directions are fetched leg by leg through every stop. Changing the path type fetches them again.
-- **Speeds:** Walk 5 km/h, Bike 15 km/h, Drive 50 km/h, or a custom value from 1 to 500 km/h. Bike is a speed, not cycling directions. Imported tracks with times also offer **Recorded**, which replays the trip at its own pace.
+- **Paths:** directions are fetched leg by leg through every stop. Changing the path type fetches them again. Walking paths go on in a straight line to the pin itself when it's off the street, up to 150 m, such as inside a building.
+- **Direct paths** follow no streets: a straight line from one place to the next, which needs no connection. **Draw on the map** shapes it: tap along the path in order, with **Undo** for the last point, then **Done**. Zoom in to draw through a building. The points you draw belong to the path and don't count as stops.
+- **Speeds:** Walk 5 km/h, Jog 8 km/h, Run 12 km/h, Bike 15 km/h, Drive 50 km/h, or a custom value from 1 to 500 km/h (1 to 310 mph). Bike is a speed, not cycling directions. Imported tracks with times also offer **Recorded**, which replays the trip at its own pace.
 - **A different way for each leg.** With stops, each leg (From to the first stop, stop to stop, the last stop to To) can go its own way, for example drive to a car park, walk to a stop, then drive on.
-  - The row under From and under each stop shows how the next leg goes, with a walking or car marker on the line.
-  - Tap that row, or open **Next leg** in the stop's menu, to choose the leg's **Walking path** or **Driving path** and its speed: **Route speed** (the playback speed), Walk, Bike, Drive or a custom value.
-  - Choosing a path the route doesn't use also sets the matching speed (Walk 5 km/h, Drive 50 km/h), which you can change.
+  - The row under From and under each stop shows how the next leg goes, with a walking, car or arrow marker on the line.
+  - Tap that row, or open **Next leg** in the stop's menu, to choose the leg's **Walking path**, **Driving path** or **Direct path**, to draw it, and to set its speed: **Route speed** (the playback speed), Walk, Jog, Run, Bike, Drive or a custom value.
+  - Getting into or out of the car also sets the matching speed (Walk 5 km/h, Drive 50 km/h), which you can change.
   - Changing one leg's path looks up only that leg. A speed change needs no lookup and applies right away, even while the route plays.
   - Legs left on the route's path and speed follow the route when those change.
 - **Motion:** **Steady speed**, or **Smooth** (Gentle, Normal or Sporty), which speeds up from a stop, slows for corners and brakes before stops and the destination. Where walking and driving legs meet, smooth motion comes to a stop and sets off again at the new leg's pace, and each leg speeds up and brakes like its own mode.
+- **Speed variation**, in the motion menu, lets the speed drift around the one you set, from **1** (up to 3 % either way) to **5** (up to 22 %), or **Off**. It changes gradually along the way, and differently each time you start a route. The first time you pick Jog or Run it turns on at **2**. A recorded pace is never varied.
 - **Wait at each stop:** pause at every stop for 15 seconds to 5 minutes, or a custom time.
+- **Wait here**, in a stop's menu, gives that stop a wait of its own, longer, shorter or none. **1 min** is meant for a gate or barrier: add a stop where it stands. You can change it while the route plays, even while it's waiting there.
 - **Finish in** works out the speed for you:
-  - **Match Apple Maps** uses Apple's arrival estimate;
+  - **Match Apple Maps** uses Apple's arrival estimate (not with direct paths, which Apple Maps knows no time for);
   - **As recorded** keeps a track's own timing;
   - **Finish in…** takes a trip time in minutes, waits included.
 
@@ -255,7 +259,7 @@ If the app quits or is closed part-way through a route:
 
 - The next launch holds the last checkpoint, as before.
 - It also offers **Resume route**, with where it carries on from and what's left ("From about 3.2 km · 12 min left"). You'll find it on the Route tab (the picker opens on it) and in the floating button's touch-and-hold menu.
-- **Resume route** continues from that point with the same speed, motion and waits, each leg's own path and speed, and the rest of any wait at a stop. **Replay route** starts over from From.
+- **Resume route** continues from that point with the same speed, motion and waits, each leg's own path and speed, each stop's own wait, and the rest of any wait at a stop. **Replay route** starts over from From.
 
 **Stop and hold here** leaves the same offer. A route that has arrived offers nothing to resume, and applying another location or **Turn off** clears the saved route. If the saved route can't be read, LSpoof keeps the held location and quietly drops the route.
 
@@ -300,7 +304,7 @@ If the app quits or is closed part-way through a route:
 | Google Maps | From, To and up to 9 stops. |
 | Waze | Only the destination, and it always drives. |
 
-A link has one travel mode for the whole trip, so it uses the first leg's. When the legs differ, the share menu says so under the Apple Maps and Google Maps links.
+A link has one travel mode for the whole trip, so it uses the first leg's. When the legs differ, the share menu says so under the Apple Maps and Google Maps links. Map apps can't show a direct path, so its legs are shared as walking, or as driving at car speeds.
 
 </details>
 
@@ -346,8 +350,8 @@ A link has one travel mode for the whole trip, so it uses the first leg's. When 
 
 - **Saving:** once a route is built or imported, the bookmark button next to **Share** on the Route tab asks for a name and saves the whole route:
   - From, the stops and To;
-  - the walking or driving path with its streets, so it opens again without new directions, even offline;
-  - each leg's own path and speed;
+  - the path with its streets, or as you drew it, so it opens again without new directions, even offline;
+  - each leg's own path and speed, and each stop's own wait;
   - a recorded track and its timing;
   - the speed, motion and waits.
 
@@ -388,6 +392,7 @@ Tap the **gear** in the picker's header. Changes stay local until you tap **Save
 | **Wander while holding** | A held spot drifts slowly toward new points inside a radius you choose, at a varying pace, with a little small-scale movement on top. A small street map shows the circle to scale: drag it to resize, or use the slider or an exact value. |
 | **Real location on map** | Shows your real position as a separate gray dot on the picker map. The app itself still sees the spoofed spot. |
 | **Floating button** | Shows or hides the button. Without it, hold three fingers on the screen to open the picker. |
+| **Speed and distance** | Kilometers and km/h, or miles and mph. **Automatic** follows your region. Files and backups are the same either way. |
 | **Keep routes moving in the background** | Keeps a route playing after you leave the app, for as long as iOS keeps the app running. |
 | **Remember last selection** | Keeps your last spot ready to apply again. |
 
@@ -563,7 +568,7 @@ The release build is `.theos/obj/LocationSpoofer.dylib` (optimized, stripped and
 
 <br>
 
-- **Tests:** `Tests/run.sh` runs the host tests for the motion model, the track codecs, GPX/TCX/FIT reading and writing, map links, and the saved route format and store. The C tests need only a C compiler (`Tests/run.sh c`). The Objective-C tests use Foundation on macOS, or GNUstep on Linux:
+- **Tests:** `Tests/run.sh` runs the host tests for the motion model, speed units, the track codecs, GPX/TCX/FIT reading and writing, map links, and the saved route format and store. The C tests need only a C compiler (`Tests/run.sh c`). The Objective-C tests use Foundation on macOS, or GNUstep on Linux:
 
   ```sh
   apt install clang gnustep-make libgnustep-base-dev libblocksruntime-dev

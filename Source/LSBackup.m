@@ -42,13 +42,17 @@ static id LSNumber(NSDictionary *dictionary, NSString *key) {
         [recents addObject:@{@"name":entry[@"LSRecentName"] ?: @"Recent location", @"lat":entry[@"LSRecentLat"] ?: @0,
                              @"lon":entry[@"LSRecentLon"] ?: @0, @"date":entry[@"LSRecentDate"] ?: @""}];
     }
+    NSMutableDictionary *playback = [@{@"smoothMotion":@(store.smoothMotion), @"accelerationProfile":@(store.accelerationProfile),
+                                       @"stopDwell":@(store.stopDwell)} mutableCopy];
+    // Left out until it was chosen, so a restored app still gives Jog and Run their small variation.
+    if (store.speedVariationWasChosen) playback[@"variation"] = @(store.speedVariation);
     NSMutableDictionary *backup = [@{
         @"format":kLSBackupFormat, @"version":@(kLSBackupVersion), @"exportedAt":[formatter stringFromDate:NSDate.date],
         @"settings":@{@"altitude":@(settings.altitude), @"course":@(settings.course), @"fluctuationEnabled":@(settings.fluctuationEnabled),
                       @"fluctuationRadius":@(settings.fluctuationRadius), @"rememberLocation":@(settings.rememberLocation),
                       @"showRealLocation":@(settings.showRealLocation), @"showFloatingButton":@(settings.showFloatingButton),
-                      @"continueInBackground":@(settings.continueInBackground)},
-        @"playback":@{@"smoothMotion":@(store.smoothMotion), @"accelerationProfile":@(store.accelerationProfile), @"stopDwell":@(store.stopDwell)},
+                      @"continueInBackground":@(settings.continueInBackground), @"units":@(settings.units)},
+        @"playback":playback,
         @"places":places, @"recents":recents} mutableCopy];
     NSMutableArray *routes = [NSMutableArray array];
     for (LSRouteArchive *route in LSRouteStore.shared.allRoutes) [routes addObject:route.dictionaryRepresentation];
@@ -161,6 +165,7 @@ static id LSNumber(NSDictionary *dictionary, NSString *key) {
         if (LSNumber(values, @"showRealLocation")) settings.showRealLocation = [values[@"showRealLocation"] boolValue];
         if (LSNumber(values, @"showFloatingButton")) settings.showFloatingButton = [values[@"showFloatingButton"] boolValue];
         if (LSNumber(values, @"continueInBackground")) settings.continueInBackground = [values[@"continueInBackground"] boolValue];
+        if (LSNumber(values, @"units")) { candidate = [settings copy]; candidate.units = [values[@"units"] integerValue]; if (candidate.isValid) settings = candidate; }
         summary.hasSettings = [LSSessionController.shared saveSettings:settings];
     }
     id playback = backup[@"playback"];
@@ -168,6 +173,7 @@ static id LSNumber(NSDictionary *dictionary, NSString *key) {
         if (LSNumber(playback, @"smoothMotion")) store.smoothMotion = [playback[@"smoothMotion"] boolValue];
         if (LSNumber(playback, @"accelerationProfile")) store.accelerationProfile = [playback[@"accelerationProfile"] integerValue];
         if (LSNumber(playback, @"stopDwell")) store.stopDwell = [playback[@"stopDwell"] doubleValue];
+        if (LSNumber(playback, @"variation")) store.speedVariation = [playback[@"variation"] integerValue];
     }
     summary.placeCount = [BookmarksManager.shared importBookmarks:[self placesFrom:backup] replace:replace];
     // A backup from before saved routes has no list, and leaves them as they are.

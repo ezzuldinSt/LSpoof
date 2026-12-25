@@ -124,6 +124,11 @@ static void TestRoundTrips(void) {
     LSTrack *fromTCX = [LSTrackIO trackFromData:tcx fileName:nil error:NULL];
     CHECK(fromTCX.count == N && fromTCX.hasTimes, "TCX round trip count and timing");
     CHECK([fromTCX.activity isEqualToString:@"walking"], "TCX Running reads as walking");
+    LSTrack *run = [LSTrackIO trackFromData:[LSTrackIO GPXDataForPoints:points count:N name:@"Run" activity:@"running"] fileName:@"run.gpx" error:NULL];
+    CHECK([run.activity isEqualToString:@"running"], "a run stays a run in GPX");
+    NSData *runTCX = [LSTrackIO TCXDataForPoints:points count:N name:@"Run" activity:@"running"];
+    CHECK([[[NSString alloc] initWithData:runTCX encoding:NSUTF8StringEncoding] containsString:@"Sport=\"Running\""], "a run is Running in TCX");
+    CHECK([LSTrackIO FITDataForPoints:points count:N activity:@"running"].length > 0, "a run exports to FIT");
     same = fromTCX.count == N;
     for (int i = 0; same && i < N; i++) {
         same = NEAR(fromTCX.points[i].distance, points[i].distance, 0.06) && NEAR(fromTCX.points[i].speed, points[i].speed, 0.006) &&

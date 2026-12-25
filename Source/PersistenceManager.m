@@ -19,6 +19,8 @@ static NSString * const kKeySmoothMotion = @"LSSmoothMotion";
 static NSString * const kKeyAccelerationProfile = @"LSAccelerationProfile";
 static NSString * const kKeyStopDwell = @"LSStopDwell";
 static NSString * const kKeyContinueInBackground = @"LSContinueInBackground";
+static NSString * const kKeySpeedVariation = @"LSSpeedVariation";
+static NSString * const kKeyUnitPreference = @"LSUnitPreference";
 static NSString * const kKeyActiveRadius = @"LSActiveRadius";
 static NSString * const kKeyRouteCheckpoint = @"LSRouteCheckpoint";
 static NSString * const kRecentLatitudeKey = @"LSRecentLat";
@@ -46,6 +48,8 @@ static const NSUInteger kLSMaxRecentLocations = 5;
 @property (nonatomic, assign) NSInteger cachedAccelerationProfile;
 @property (nonatomic, assign) double cachedStopDwell;
 @property (nonatomic, assign) BOOL cachedContinueInBackground;
+@property (nonatomic, assign) NSInteger cachedSpeedVariation;
+@property (nonatomic, assign) NSInteger cachedUnitPreference;
 @property (nonatomic, assign) double cachedActiveRadius;
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *cachedRecents;
 @property (nonatomic, assign) BOOL recentsLoaded;
@@ -56,7 +60,8 @@ static const NSUInteger kLSMaxRecentLocations = 5;
 @implementation PersistenceManager
 
 @dynamic simulationWasActive, altitude, heading, fluctuationEnabled, fluctuationRadius, keepLastSpoof, showRealLocation, showFloatingButton,
-    smoothMotion, accelerationProfile, stopDwell, continueInBackground, activeRadiusOverride;
+    smoothMotion, accelerationProfile, stopDwell, continueInBackground, activeRadiusOverride,
+    speedVariation, unitPreference;
 
 + (instancetype)shared {
     static PersistenceManager *instance = nil;
@@ -152,6 +157,10 @@ static const NSUInteger kLSMaxRecentLocations = 5;
     double dwell = [self storedNumber:kKeyStopDwell fallback:0];
     self.cachedStopDwell = dwell >= 0 && dwell <= 3600 ? dwell : 0;
     self.cachedContinueInBackground = [self storedBool:kKeyContinueInBackground fallback:NO];
+    double variation = [self storedNumber:kKeySpeedVariation fallback:0];
+    self.cachedSpeedVariation = variation >= 0 && variation <= 5 ? (NSInteger)variation : 0;
+    double units = [self storedNumber:kKeyUnitPreference fallback:0];
+    self.cachedUnitPreference = units >= 0 && units <= 2 ? (NSInteger)units : 0;
     double radius = [self storedNumber:kKeyActiveRadius fallback:NAN];
     self.cachedActiveRadius = radius >= 0 && radius <= 1000 ? radius : NAN;
     if (self.cachedAltitude < -500 || self.cachedAltitude > 10000) self.cachedAltitude = 0;
@@ -405,6 +414,33 @@ static const NSUInteger kLSMaxRecentLocations = 5;
     self.cachedStopDwell = stopDwell;
     os_unfair_lock_unlock(&_lock);
     [self.defaults setDouble:stopDwell forKey:kKeyStopDwell];
+}
+- (NSInteger)speedVariation {
+    os_unfair_lock_lock(&_lock);
+    NSInteger value = self.cachedSpeedVariation;
+    os_unfair_lock_unlock(&_lock);
+    return value;
+}
+- (void)setSpeedVariation:(NSInteger)speedVariation {
+    if (speedVariation < 0 || speedVariation > 5) return;
+    os_unfair_lock_lock(&_lock);
+    self.cachedSpeedVariation = speedVariation;
+    os_unfair_lock_unlock(&_lock);
+    [self.defaults setInteger:speedVariation forKey:kKeySpeedVariation];
+}
+- (BOOL)speedVariationWasChosen { return [self.defaults objectForKey:kKeySpeedVariation] != nil; }
+- (NSInteger)unitPreference {
+    os_unfair_lock_lock(&_lock);
+    NSInteger value = self.cachedUnitPreference;
+    os_unfair_lock_unlock(&_lock);
+    return value;
+}
+- (void)setUnitPreference:(NSInteger)unitPreference {
+    if (unitPreference < 0 || unitPreference > 2) return;
+    os_unfair_lock_lock(&_lock);
+    self.cachedUnitPreference = unitPreference;
+    os_unfair_lock_unlock(&_lock);
+    [self.defaults setInteger:unitPreference forKey:kKeyUnitPreference];
 }
 - (BOOL)continueInBackground {
     os_unfair_lock_lock(&_lock);

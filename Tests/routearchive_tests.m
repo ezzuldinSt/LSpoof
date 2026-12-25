@@ -39,7 +39,7 @@ static LSRouteArchive *SampleRoute(void) {
     route.name = [LSRouteArchive validName:route.name];
     route.path = @"driving";
     route.places = @[ [LSArchivedPlace placeWithName:@"Home" latitude:52.52 longitude:13.405],
-                      [LSArchivedPlace placeWithName:@"Bakery" latitude:52.5205 longitude:13.4062],
+                      [LSArchivedPlace placeWithName:@"Bakery" latitude:52.5205 longitude:13.4062 wait:90],
                       [LSArchivedPlace placeWithName:@"Work" latitude:52.5212 longitude:13.4075] ];
     // Values whose decimal forms don't round trip, to prove the path is stored bit for bit.
     double coordinates[] = { 52.52, 13.405, 52.5201234567890123, 13.4051 + 1e-12, 52.5205, 13.4062, 52.52091, -0.1 + 13.5075, 52.5212, 13.4075 };
@@ -56,6 +56,8 @@ static LSRouteArchive *SampleRoute(void) {
     playback.smooth = YES;
     playback.acceleration = 2;
     playback.stopDwell = 30;
+    playback.variation = 3;
+    playback.variationSeed = 4000000001;
     route.playback = playback;
     route.legs = @[ [LSArchivedLeg legWithPath:@"driving" speedKmh:NAN end:80.123456789 expectedTravelTime:20],
                     [LSArchivedLeg legWithPath:@"walking" speedKmh:4.5 end:NAN expectedTravelTime:40] ];
@@ -81,6 +83,7 @@ static void TestRoundTrip(void) {
     if (back.places.count == 3) {
         LSArchivedPlace *stop = [back.places objectAtIndex:1];
         CHECK([stop.name isEqualToString:@"Bakery"] && NEAR(stop.latitude, 52.5205, 1e-12) && NEAR(stop.longitude, 13.4062, 1e-12), "stop place kept");
+        CHECK(stop.wait == 90 && isnan([[back.places objectAtIndex:0] wait]) && isnan([[back.places objectAtIndex:2] wait]), "a stop's own wait kept, and none made up");
     }
     CHECK(back.coordinates.length == route.coordinates.length && memcmp(back.coordinates.bytes, route.coordinates.bytes, route.coordinates.length) == 0,
           "path stored bit for bit");
@@ -91,6 +94,7 @@ static void TestRoundTrip(void) {
     LSRoutePlayback *playback = back.playback;
     CHECK(playback && NEAR(playback.speedKmh, 37.5, 1e-9) && playback.recordedPace && NEAR(playback.paceMultiplier, 1.5, 1e-9) &&
           playback.smooth && playback.acceleration == 2 && NEAR(playback.stopDwell, 30, 1e-9), "playback kept");
+    CHECK(playback.variation == 3 && playback.variationSeed == 4000000001 && [[playback copy] variationSeed] == 4000000001, "speed variation and its pattern kept");
     CHECK(NEAR(back.distance, route.distance, 1e-9) && back.distance > 100 && back.distance < 300, "distance %f", back.distance);
     CHECK(back.legs.count == 2, "two legs kept");
     if (back.legs.count == 2) {
@@ -135,6 +139,33 @@ static void TestVersionsAndUnknownKeys(void) {
     [dictionary removeObjectForKey:@"v"];
     CHECK([LSRouteArchive archiveFromDictionary:dictionary error:NULL] == nil, "a missing version is refused");
     CHECK([LSRouteArchive archiveFromDictionary:@[] error:NULL] == nil && [LSRouteArchive archiveFromDictionary:nil error:NULL] == nil, "non-dictionaries are refused");
+}
+
+static void TestWaitsAndVariation(void) {
+    // Routes saved before these existed read as they always did.
+    NSMutableDictionary *dictionary = Mutable(SampleRoute());
+    NSMutableDictionary *playback = [dictionary objectForKey:@"playback"], *stop = [[dictionary objectForKey:@"places"] objectAtIndex:1];
+    [playback removeObjectForKey:@"variation"];
+    [playback removeObjectForKey:@"seed"];
+    [stop removeObjectForKey:@"wait"];
+    LSRouteArchive *old = [LSRouteArchive archiveFromDictionary:dictionary error:NULL];
+    CHECK(old.playback && old.playback.variation == 0 && old.playback.variationSeed == 0 && isnan([[old.places objectAtIndex:1] wait]), "older routes have neither");
+    CHECK([[old.playback dictionaryRepresentation] objectForKey:@"variation"] == nil && [[old.playback dictionaryRepresentation] count] == 6, "and are written as before");
+    [playback setObject:@9 forKey:@"variation"];
+    [playback setObject:@-4 forKey:@"seed"];
+    for (NSNumber *bad in @[ @-1, @3601 ]) {
+        [stop setObject:bad forKey:@"wait"];
+        LSRouteArchive *read = [LSRouteArchive archiveFromDictionary:dictionary error:NULL];
+        CHECK(read.playback && read.playback.variation == 0 && read.playback.variationSeed == 0, "an unusable variation costs only itself");
+        CHECK(read.places.count == 3 && isnan([[read.places objectAtIndex:1] wait]), "so does an unusable wait");
+    }
+    [stop setObject:@0 forKey:@"wait"];
+    CHECK([[[LSRouteArchive archiveFromDictionary:dictionary error:NULL].places objectAtIndex:1] wait] == 0, "not waiting is a choice of its own");
+    CHECK([NSJSONSerialization isValidJSONObject:[[LSRouteArchive archiveFromDictionary:dictionary error:NULL] dictionaryRepresentation]], "still JSON-safe");
+    [dictionary setObject:@"direct" forKey:@"path"];
+    [[[dictionary objectForKey:@"legs"] objectAtIndex:1] setObject:@"direct" forKey:@"path"];
+    LSRouteArchive *direct = [LSRouteArchive archiveFromDictionary:dictionary error:NULL];
+    CHECK([direct.path isEqualToString:@"direct"] && [[[direct.legs objectAtIndex:1] path] isEqualToString:@"direct"], "direct paths kept");
 }
 
 static void TestDamage(void) {
@@ -348,6 +379,7 @@ int main(void) {
         TestRoundTrip();
         TestByteOrder();
         TestVersionsAndUnknownKeys();
+    TestWaitsAndVariation();
         TestDamage();
         TestLegs();
         TestPlacesAndNames();

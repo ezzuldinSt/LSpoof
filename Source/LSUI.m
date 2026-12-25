@@ -1,5 +1,6 @@
 #import "LSUI.h"
 #import "SessionController.h"
+#import "LSUnits.h"
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <os/lock.h>
@@ -1555,14 +1556,9 @@ NSString *LSRelativeDate(NSDate *date) {
 
 NSString *LSResumeSummary(LSResumeOffer *offer, BOOL spoken) {
     // Made once: the floating button's menu builds this each time it opens.
-    static MKDistanceFormatter *shortDistance, *spokenDistance;
     static NSDateComponentsFormatter *shortTime, *spokenTime;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        shortDistance = [[MKDistanceFormatter alloc] init];
-        shortDistance.unitStyle = MKDistanceFormatterUnitStyleAbbreviated;
-        spokenDistance = [[MKDistanceFormatter alloc] init];
-        spokenDistance.unitStyle = MKDistanceFormatterUnitStyleFull;
         shortTime = [[NSDateComponentsFormatter alloc] init];
         spokenTime = [[NSDateComponentsFormatter alloc] init];
         for (NSDateComponentsFormatter *formatter in @[shortTime, spokenTime]) {
@@ -1573,14 +1569,14 @@ NSString *LSResumeSummary(LSResumeOffer *offer, BOOL spoken) {
         spokenTime.unitsStyle = NSDateComponentsFormatterUnitsStyleFull;
     });
     if (!offer) return @"";
-    NSString *along = [spoken ? spokenDistance : shortDistance stringFromDistance:MAX(0, offer.covered)];
+    NSString *along = LSDistanceText(offer.covered, spoken);
     NSTimeInterval seconds = offer.remainingTime;
     NSString *left;
     if (isfinite(seconds) && seconds > 0) {
         NSString *time = seconds < 60 ? (spoken ? @"under a minute" : @"under 1 min") : [spoken ? spokenTime : shortTime stringFromTimeInterval:seconds];
         left = [NSString stringWithFormat:@"%@ left", time];
     } else {
-        left = [NSString stringWithFormat:@"%@ to go", [spoken ? spokenDistance : shortDistance stringFromDistance:offer.remainingDistance]];
+        left = [NSString stringWithFormat:@"%@ to go", LSDistanceText(offer.remainingDistance, spoken)];
     }
     return [NSString stringWithFormat:spoken ? @"From about %@ along, %@" : @"From about %@ · %@", along, left];
 }

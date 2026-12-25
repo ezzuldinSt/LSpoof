@@ -78,6 +78,9 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
 
 @implementation LSArchivedPlace
 + (instancetype)placeWithName:(NSString *)name latitude:(double)latitude longitude:(double)longitude {
+    return [self placeWithName:name latitude:latitude longitude:longitude wait:NAN];
+}
++ (instancetype)placeWithName:(NSString *)name latitude:(double)latitude longitude:(double)longitude wait:(double)wait {
     if (!LSArchiveCoordinateUsable(latitude, longitude)) return nil;
     LSArchivedPlace *place = [[self alloc] init];
     NSString *trimmed = [name isKindOfClass:NSString.class] ? [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"";
@@ -85,19 +88,28 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
     place->_name = [(trimmed.length ? trimmed : @"Map point") copy];
     place->_latitude = latitude;
     place->_longitude = longitude;
+    place->_wait = isfinite(wait) && wait >= 0 && wait <= 3600 ? wait : NAN;
     return place;
 }
 - (NSString *)name { return _name; }
 - (double)latitude { return _latitude; }
 - (double)longitude { return _longitude; }
+- (double)wait { return _wait; }
 - (NSDictionary *)dictionaryRepresentation {
-    return @{ @"name": _name, @"lat": @(_latitude), @"lon": @(_longitude) };
+    NSMutableDictionary *dictionary = [NSMutableDictionary dictionary];
+    [dictionary setObject:_name forKey:@"name"];
+    [dictionary setObject:@(_latitude) forKey:@"lat"];
+    [dictionary setObject:@(_longitude) forKey:@"lon"];
+    if (isfinite(_wait)) [dictionary setObject:@(_wait) forKey:@"wait"];
+    return dictionary;
 }
 + (instancetype)placeFromDictionary:(id)dictionary {
     if (![dictionary isKindOfClass:NSDictionary.class]) return nil;
     id lat = LSArchiveNumber(dictionary, @"lat"), lon = LSArchiveNumber(dictionary, @"lon");
     if (!lat || !lon) return nil;
-    return [self placeWithName:[dictionary objectForKey:@"name"] latitude:[lat doubleValue] longitude:[lon doubleValue]];
+    id wait = LSArchiveNumber(dictionary, @"wait");
+    return [self placeWithName:[dictionary objectForKey:@"name"] latitude:[lat doubleValue] longitude:[lon doubleValue]
+                          wait:wait ? [wait doubleValue] : NAN];
 }
 @end
 
@@ -137,7 +149,7 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
 
 @implementation LSRoutePlayback
 @synthesize speedKmh = _speedKmh, recordedPace = _recordedPace, paceMultiplier = _paceMultiplier, smooth = _smooth,
-    acceleration = _acceleration, stopDwell = _stopDwell;
+    acceleration = _acceleration, stopDwell = _stopDwell, variation = _variation, variationSeed = _variationSeed;
 - (instancetype)init {
     self = [super init];
     if (self) {
@@ -155,16 +167,22 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
     copy.smooth = _smooth;
     copy.acceleration = _acceleration;
     copy.stopDwell = _stopDwell;
+    copy.variation = _variation;
+    copy.variationSeed = _variationSeed;
     return copy;
 }
 - (BOOL)isValid {
     return isfinite(_speedKmh) && _speedKmh >= 1 && _speedKmh <= 500 &&
         isfinite(_paceMultiplier) && _paceMultiplier >= 0.1 && _paceMultiplier <= 20 &&
-        _acceleration >= 0 && _acceleration <= 2 && isfinite(_stopDwell) && _stopDwell >= 0 && _stopDwell <= 3600;
+        _acceleration >= 0 && _acceleration <= 2 && isfinite(_stopDwell) && _stopDwell >= 0 && _stopDwell <= 3600 &&
+        _variation >= 0 && _variation <= 5;
 }
 - (NSDictionary *)dictionaryRepresentation {
-    return @{ @"speedKmh": @(_speedKmh), @"recordedPace": @(_recordedPace), @"paceMultiplier": @(_paceMultiplier),
-              @"smooth": @(_smooth), @"acceleration": @(_acceleration), @"stopDwell": @(_stopDwell) };
+    NSMutableDictionary *dictionary = [@{ @"speedKmh": @(_speedKmh), @"recordedPace": @(_recordedPace), @"paceMultiplier": @(_paceMultiplier),
+                                          @"smooth": @(_smooth), @"acceleration": @(_acceleration), @"stopDwell": @(_stopDwell) } mutableCopy];
+    if (_variation) [dictionary setObject:@(_variation) forKey:@"variation"];
+    if (_variation && _variationSeed) [dictionary setObject:@(_variationSeed) forKey:@"seed"];
+    return dictionary;
 }
 + (instancetype)playbackFromDictionary:(id)dictionary {
     if (![dictionary isKindOfClass:NSDictionary.class]) return nil;
@@ -183,6 +201,15 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
         playback.acceleration = (NSInteger)level;
     }
     if ((value = LSArchiveNumber(dictionary, @"stopDwell"))) playback.stopDwell = [value doubleValue];
+    // Added after version 1 was out. A value this version can't use costs only the drift.
+    if ((value = LSArchiveNumber(dictionary, @"variation"))) {
+        double level = [value doubleValue];
+        if (level >= 0 && level <= 5) playback.variation = (NSInteger)level;
+    }
+    if ((value = LSArchiveNumber(dictionary, @"seed"))) {
+        double seed = [value doubleValue];
+        if (seed >= 0 && seed <= 4294967295.0) playback.variationSeed = (NSUInteger)seed;
+    }
     return playback.isValid ? playback : nil;
 }
 @end

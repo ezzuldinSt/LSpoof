@@ -6,6 +6,9 @@ static const double kLSEarthRadius = 6371008.8;
 static const double kLSStationaryMeters = 2.0;
 static const NSTimeInterval kLSPauseSeconds = 15.0;
 static const NSUInteger kLSMaximumPoints = 50000;
+const MKDirectionsTransportType LSTransportTypeDirect = 1UL << 16;
+// How far from its street a place may be for a path to carry on to it.
+static const double kLSReachMinimum = 3.0, kLSReachMaximum = 150.0;
 
 static double LSHaversine(CLLocationCoordinate2D a, CLLocationCoordinate2D b) {
     const double radians = M_PI / 180.0;
@@ -22,6 +25,7 @@ static BOOL LSCoordinateUsable(CLLocationCoordinate2D coordinate) {
 NSString *LSArchivePathForTransportType(MKDirectionsTransportType type) {
     if (type == MKDirectionsTransportTypeAutomobile) return @"driving";
     if (type == MKDirectionsTransportTypeTransit) return @"transit";
+    if (type == LSTransportTypeDirect) return @"direct";
     return @"walking";
 }
 
@@ -29,16 +33,21 @@ MKDirectionsTransportType LSTransportTypeForArchivePath(NSString *path, MKDirect
     if ([path isEqual:@"driving"]) return MKDirectionsTransportTypeAutomobile;
     if ([path isEqual:@"walking"]) return MKDirectionsTransportTypeWalking;
     if ([path isEqual:@"transit"]) return MKDirectionsTransportTypeTransit;
+    if ([path isEqual:@"direct"]) return LSTransportTypeDirect;
     return fallback;
 }
 
 @implementation LSRouteWaypoint
 + (instancetype)waypointWithName:(NSString *)name coordinate:(CLLocationCoordinate2D)coordinate {
+    return [self waypointWithName:name coordinate:coordinate wait:NAN];
+}
++ (instancetype)waypointWithName:(NSString *)name coordinate:(CLLocationCoordinate2D)coordinate wait:(double)wait {
     LSRouteWaypoint *waypoint = [[self alloc] init];
     NSString *trimmed = [name isKindOfClass:NSString.class] ? [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"";
     if (trimmed.length > 120) trimmed = [trimmed substringToIndex:120];
     waypoint->_name = trimmed.length ? [trimmed copy] : @"Map point";
     waypoint->_coordinate = coordinate;
+    waypoint->_wait = isfinite(wait) && wait >= 0 && wait <= 3600 ? wait : NAN;
     return waypoint;
 }
 - (id)copyWithZone:(NSZone *)zone { (void)zone; return self; }
@@ -51,7 +60,8 @@ static double LSLegSpeed(id value) {
 }
 
 static BOOL LSTransportUsable(MKDirectionsTransportType type) {
-    return type == MKDirectionsTransportTypeAutomobile || type == MKDirectionsTransportTypeWalking || type == MKDirectionsTransportTypeTransit;
+    return type == MKDirectionsTransportTypeAutomobile || type == MKDirectionsTransportTypeWalking || type == MKDirectionsTransportTypeTransit ||
+        type == LSTransportTypeDirect;
 }
 
 @implementation LSRouteLegPath
@@ -66,6 +76,23 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     path->_expectedTravelTime = isfinite(time) && time > 0 ? time : 0;
     path->_transportType = transportType;
     return path;
+}
+- (LSRouteLegPath *)pathReachingFrom:(CLLocationCoordinate2D)from to:(CLLocationCoordinate2D)to {
+    NSUInteger count = self.polyline.pointCount;
+    BOOL (^reach)(CLLocationCoordinate2D, CLLocationCoordinate2D) = ^BOOL(CLLocationCoordinate2D place, CLLocationCoordinate2D end) {
+        if (!LSCoordinateUsable(place)) return NO;
+        double meters = LSHaversine(place, end);
+        return meters >= kLSReachMinimum && meters <= kLSReachMaximum;
+    };
+    NSMutableData *points = [NSMutableData dataWithLength:sizeof(CLLocationCoordinate2D) * (count + 2)];
+    CLLocationCoordinate2D *values = points.mutableBytes;
+    [self.polyline getCoordinates:values + 1 range:NSMakeRange(0, count)];
+    BOOL before = reach(from, values[1]), after = reach(to, values[count]);
+    if (!before && !after) return self;
+    values[0] = from;
+    values[count + 1] = to;
+    MKPolyline *line = [MKPolyline polylineWithCoordinates:values + (before ? 0 : 1) count:count + (before ? 1 : 0) + (after ? 1 : 0)];
+    return [LSRouteLegPath pathWithPolyline:line expectedTravelTime:self.expectedTravelTime transportType:self.transportType] ?: self;
 }
 @end
 
@@ -380,8 +407,8 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     return index;
 }
 
-- (instancetype)routeWithLegSpeeds:(NSArray<NSNumber *> *)speeds {
-    if (speeds.count != self.legs.count) return nil;
+// Shares this route's points, polyline and everything else that doesn't change.
+- (LSRoute *)sharedCopy {
     LSRoute *route = [[LSRoute alloc] init];
     route->_coordinateData = _coordinateData;
     route->_cumulativeData = _cumulativeData;
@@ -398,6 +425,36 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     route.fromTrack = self.fromTrack;
     // The same polyline object, so the map keeps its overlay and the travelled part.
     route.polyline = self.polyline;
+    route.legs = self.legs;
+    return route;
+}
+
+- (instancetype)routeWithWaits:(NSArray<NSNumber *> *)waits {
+    if (waits.count != self.waypoints.count) return nil;
+    LSRoute *route = [self sharedCopy];
+    NSMutableArray<LSRouteWaypoint *> *waypoints = [NSMutableArray arrayWithCapacity:waits.count];
+    for (NSUInteger index = 0; index < waits.count; index++) {
+        LSRouteWaypoint *old = self.waypoints[index];
+        [waypoints addObject:[LSRouteWaypoint waypointWithName:old.name coordinate:old.coordinate wait:waits[index].doubleValue]];
+    }
+    route.waypoints = waypoints;
+    return route;
+}
+
+- (double)ownWaitAtStopIndex:(NSUInteger)index {
+    if (index >= self.stopDistances.count || self.stopDwells[index].doubleValue >= 0) return NAN;
+    double meters = self.stopDistances[index].doubleValue, wait = NAN;
+    // A stop is where a leg ends. Two stops at one spot are one stop here, with the longer wait.
+    for (NSUInteger leg = 0; leg + 1 < self.legs.count && leg + 2 < self.waypoints.count; leg++) {
+        double own = self.waypoints[leg + 1].wait;
+        if (isfinite(own) && fabs(self.legs[leg].endDistance - meters) < 1e-3) wait = isfinite(wait) ? MAX(wait, own) : own;
+    }
+    return wait;
+}
+
+- (instancetype)routeWithLegSpeeds:(NSArray<NSNumber *> *)speeds {
+    if (speeds.count != self.legs.count) return nil;
+    LSRoute *route = [self sharedCopy];
     NSMutableArray<LSRouteLeg *> *legs = [NSMutableArray arrayWithCapacity:speeds.count];
     for (NSUInteger index = 0; index < speeds.count; index++) [legs addObject:[self.legs[index] legWithSpeed:LSLegSpeed(speeds[index])]];
     route.legs = legs;
@@ -437,7 +494,9 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
 - (NSDictionary *)dictionaryRepresentation {
     NSMutableArray *waypoints = [NSMutableArray array];
     for (LSRouteWaypoint *waypoint in self.waypoints) {
-        [waypoints addObject:@{@"name":waypoint.name, @"lat":@(waypoint.coordinate.latitude), @"lon":@(waypoint.coordinate.longitude)}];
+        NSMutableDictionary *entry = [@{@"name":waypoint.name, @"lat":@(waypoint.coordinate.latitude), @"lon":@(waypoint.coordinate.longitude)} mutableCopy];
+        if (isfinite(waypoint.wait)) entry[@"wait"] = @(waypoint.wait);
+        [waypoints addObject:entry];
     }
     NSMutableArray *stops = [NSMutableArray array];
     for (NSUInteger index = 0; index < self.stopDistances.count; index++) [stops addObject:@[self.stopDistances[index], self.stopDwells[index]]];
@@ -500,7 +559,11 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
         id lat = entry[@"lat"], lon = entry[@"lon"];
         if (![lat isKindOfClass:NSNumber.class] || ![lon isKindOfClass:NSNumber.class]) continue;
         CLLocationCoordinate2D coordinate = CLLocationCoordinate2DMake([lat doubleValue], [lon doubleValue]);
-        if (LSCoordinateUsable(coordinate)) [waypoints addObject:[LSRouteWaypoint waypointWithName:entry[@"name"] coordinate:coordinate]];
+        id wait = entry[@"wait"];
+        if (LSCoordinateUsable(coordinate)) {
+            [waypoints addObject:[LSRouteWaypoint waypointWithName:entry[@"name"] coordinate:coordinate
+                                                              wait:[wait isKindOfClass:NSNumber.class] ? [wait doubleValue] : NAN]];
+        }
     }
     if (waypoints.count < 2) {
         waypoints = [@[[LSRouteWaypoint waypointWithName:@"Start" coordinate:route.coordinates[0]],
@@ -549,7 +612,8 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     archive.name = name.length ? (name.length > 120 ? [name substringToIndex:120] : name) : @"Route";
     NSMutableArray<LSArchivedPlace *> *places = [NSMutableArray array];
     for (LSRouteWaypoint *waypoint in self.waypoints) {
-        LSArchivedPlace *place = [LSArchivedPlace placeWithName:waypoint.name latitude:waypoint.coordinate.latitude longitude:waypoint.coordinate.longitude];
+        LSArchivedPlace *place = [LSArchivedPlace placeWithName:waypoint.name latitude:waypoint.coordinate.latitude
+                                                      longitude:waypoint.coordinate.longitude wait:waypoint.wait];
         if (place) [places addObject:place];
     }
     // The planner allows 10 stops; anything past that keeps From, the first stops and To.
@@ -590,7 +654,11 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
 + (instancetype)routeWithArchive:(LSRouteArchive *)archive {
     if (![archive isKindOfClass:LSRouteArchive.class] || archive.pointCount < 2) return nil;
     NSMutableArray *waypoints = [NSMutableArray array];
-    for (LSArchivedPlace *place in archive.places) [waypoints addObject:@{@"name":place.name, @"lat":@(place.latitude), @"lon":@(place.longitude)}];
+    for (LSArchivedPlace *place in archive.places) {
+        NSMutableDictionary *entry = [@{@"name":place.name, @"lat":@(place.latitude), @"lon":@(place.longitude)} mutableCopy];
+        if (isfinite(place.wait)) entry[@"wait"] = @(place.wait);
+        [waypoints addObject:entry];
+    }
     MKDirectionsTransportType transport = LSTransportTypeForArchivePath(archive.path, MKDirectionsTransportTypeWalking);
     if (transport == MKDirectionsTransportTypeTransit) transport = MKDirectionsTransportTypeWalking;
     NSMutableDictionary *dictionary = [@{@"v":@1, @"name":archive.name, @"transport":@(transport), @"eta":@(archive.expectedTravelTime),

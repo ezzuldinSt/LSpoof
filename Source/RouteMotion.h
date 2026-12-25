@@ -18,6 +18,7 @@ typedef struct {
     double lateralAcceleration;
     double minimumCornerSpeed;
     bool haltAtEnd;              // Smooth motion comes to rest at the end, e.g. where the mode changes.
+    double variationLength;      // Meters, see LSMotionParams. Zero or less uses params.
 } LSMotionLeg;
 
 typedef struct {
@@ -31,6 +32,8 @@ typedef struct {
     size_t stopCount;
     const LSMotionLeg *legs;      // In order along the path. May be NULL: the whole path plays with params.
     size_t legCount;
+    const double *stopWait;       // Seconds a planned stop waits instead of defaultDwell; negative or
+                                  // NAN where it has no wait of its own. May be NULL.
 } LSMotionRoute;
 
 typedef struct {
@@ -44,6 +47,11 @@ typedef struct {
     double minimumCornerSpeed;   // m/s
     double defaultDwell;         // Seconds to wait at planned stops; 0 drives through.
     double substep;              // Largest integration step in seconds; 0 means 0.1.
+    double variation;            // How far the speed drifts around cruise, as a share of it (0.06 is
+                                 // 6 % either way). 0 keeps it exact. Not used with recorded pace.
+    double variationLength;      // Meters over which the drift changes noticeably; 0 means 100.
+    unsigned variationSeed;      // Picks the pattern. The drift depends only on the distance and the
+                                 // seed, so estimates, exports and a resumed route all agree.
 } LSMotionParams;
 
 typedef struct {
@@ -69,17 +77,24 @@ double LSMotionCruise(const LSMotionRoute *route, const LSMotionParams *params, 
 // The params that apply on a leg: its own speed and physics where it has them.
 LSMotionParams LSMotionParamsForLeg(const LSMotionRoute *route, const LSMotionParams *params, size_t leg);
 
-// How a kind of movement speeds up, brakes and takes turns. Same order as LSTransportMode.
-typedef enum { LSMotionKindWalking = 0, LSMotionKindCycling = 1, LSMotionKindDriving = 2 } LSMotionKind;
-// The kind a speed moves like: up to 7 km/h walking, up to 25 km/h cycling, faster driving.
+// The drift for a level from 0 (exact) to 5 (loose), as LSMotionParams.variation.
+double LSMotionVariationForLevel(int level);
+// The drift pattern at a distance, from -1 to 1. Smooth, and the same for the same arguments.
+double LSMotionVariationAt(double covered, double length, unsigned seed);
+
+// How a kind of movement speeds up, brakes and takes turns.
+typedef enum { LSMotionKindWalking = 0, LSMotionKindCycling = 1, LSMotionKindDriving = 2, LSMotionKindRunning = 3 } LSMotionKind;
+// The kind a speed moves like: up to 7 km/h walking, up to 14 km/h running, up to 25 km/h
+// cycling, faster driving.
 LSMotionKind LSMotionKindForKmh(double kmh);
-// Sets acceleration, deceleration, lateralAcceleration and minimumCornerSpeed for a kind.
-// profile: 0 gentle, 1 normal, 2 sporty.
+// Sets acceleration, deceleration, lateralAcceleration, minimumCornerSpeed and variationLength
+// for a kind. profile: 0 gentle, 1 normal, 2 sporty.
 void LSMotionApplyPhysics(LSMotionParams *params, LSMotionKind kind, int profile);
 // Fills one LSMotionLeg per leg from where it ends (meters), its own speed (km/h, or NAN to
 // play at the route speed, which moves like routeKind) and its path (any value that tells
-// paths apart, e.g. a transport type). A leg with its own speed gets that kind's physics, and
-// a leg halts at its end where the next leg moves like another kind or follows another path.
+// paths apart, e.g. a transport type; 0 for a leg that follows no streets). A leg with its own
+// speed gets that kind's physics. A leg halts at its end where the next leg moves like another
+// kind (walking and running on is one movement) or follows other streets.
 void LSMotionFillLegs(LSMotionLeg *legs, size_t count, const double *ends, const double *ownKmh,
                       const unsigned long *paths, LSMotionKind routeKind, int profile);
 // Index of the leg at a distance along the path (the next leg from its first meter on).

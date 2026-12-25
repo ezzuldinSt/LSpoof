@@ -13,6 +13,7 @@
     settings.showRealLocation = store.showRealLocation;
     settings.showFloatingButton = store.showFloatingButton;
     settings.continueInBackground = store.continueInBackground;
+    settings.units = store.unitPreference;
     return settings;
 }
 - (id)copyWithZone:(NSZone *)zone {
@@ -25,12 +26,14 @@
     copy.showRealLocation = self.showRealLocation;
     copy.showFloatingButton = self.showFloatingButton;
     copy.continueInBackground = self.continueInBackground;
+    copy.units = self.units;
     return copy;
 }
 - (BOOL)isValid {
     return isfinite(self.altitude) && self.altitude >= -500 && self.altitude <= 10000 &&
         isfinite(self.course) && self.course >= 0 && self.course < 360 &&
-        isfinite(self.fluctuationRadius) && self.fluctuationRadius >= 1 && self.fluctuationRadius <= 1000;
+        isfinite(self.fluctuationRadius) && self.fluctuationRadius >= 1 && self.fluctuationRadius <= 1000 &&
+        self.units >= 0 && self.units <= 2;
 }
 - (void)writeToStore {
     if (!self.isValid) return;
@@ -47,5 +50,6 @@
     store.showRealLocation = self.showRealLocation;
     store.showFloatingButton = self.showFloatingButton;
     store.continueInBackground = self.continueInBackground;
+    store.unitPreference = self.units;
 }
 @end

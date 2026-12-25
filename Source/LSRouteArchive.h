@@ -7,9 +7,9 @@ NS_ASSUME_NONNULL_BEGIN
 // the instance variables are declared here (GNUstep's runtime needs it).
 //
 // Version 1:
-//   { "v": 1, "id": UUID, "name": text, "created": unix seconds, "path": "walking" | "driving",
+//   { "v": 1, "id": UUID, "name": text, "created": unix seconds, "path": "walking" | "driving" | "direct",
 //     "track": true (a recorded GPX, TCX or FIT track; optional),
-//     "places": [ { "name", "lat", "lon" } ],          From, up to 10 stops, To
+//     "places": [ { "name", "lat", "lon", "wait" (seconds, optional) } ],   From, up to 10 stops, To
 //     "geometry": {                                      optional for planned routes
 //         "coords": base64 of little-endian float64 latitude, longitude pairs,
 //         "times": base64 of little-endian float64 seconds from the start (optional),
@@ -17,7 +17,8 @@ NS_ASSUME_NONNULL_BEGIN
 //         "eta": seconds, "start": unix seconds (optional) },
 //     "legs": [ { "path", "speedKmh" (optional), "end" (optional), "eta" } ],   optional, one per
 //         pair of places: how each leg is travelled. "end" is meters along the stored path.
-//     "playback": { "speedKmh", "recordedPace", "paceMultiplier", "smooth", "acceleration", "stopDwell" } }
+//     "playback": { "speedKmh", "recordedPace", "paceMultiplier", "smooth", "acceleration", "stopDwell",
+//         "variation" (0 to 5, optional), "seed" (optional) } }
 // Readers ignore keys they don't know, so later versions can add fields without breaking v1.
 FOUNDATION_EXPORT const NSInteger LSRouteArchiveVersion;
 FOUNDATION_EXPORT const NSUInteger LSRouteArchiveMaximumPoints;
@@ -29,12 +30,16 @@ FOUNDATION_EXPORT const NSUInteger LSRouteArchiveMaximumStops;
     NSString *_name;
     double _latitude;
     double _longitude;
+    double _wait;
 }
 // nil for an unusable coordinate. A missing or empty name becomes "Map point".
 + (nullable instancetype)placeWithName:(nullable NSString *)name latitude:(double)latitude longitude:(double)longitude;
+// wait: seconds to stay at a stop, 0 to 3600, or NAN to wait as long as the route's stops do.
++ (nullable instancetype)placeWithName:(nullable NSString *)name latitude:(double)latitude longitude:(double)longitude wait:(double)wait;
 - (NSString *)name;
 - (double)latitude;
 - (double)longitude;
+- (double)wait;
 @end
 
 // One leg (From to the first stop, stop to stop, the last stop to To): its own path type and,
@@ -46,7 +51,7 @@ FOUNDATION_EXPORT const NSUInteger LSRouteArchiveMaximumStops;
     double _end;
     double _expectedTravelTime;
 }
-// "walking", "driving" or "transit"; another value from a later version is kept as it is.
+// "walking", "driving", "direct" (a straight or drawn line) or "transit"; another value from a later version is kept as it is.
 + (nullable instancetype)legWithPath:(NSString *)path speedKmh:(double)speedKmh end:(double)end expectedTravelTime:(double)eta;
 - (NSString *)path;
 // 1 to 500 km/h, or NAN to play the leg at the route speed.
@@ -65,6 +70,8 @@ FOUNDATION_EXPORT const NSUInteger LSRouteArchiveMaximumStops;
     BOOL _smooth;
     NSInteger _acceleration;
     double _stopDwell;
+    NSInteger _variation;
+    NSUInteger _variationSeed;
 }
 @property (nonatomic) double speedKmh;          // 1 to 500
 @property (nonatomic) BOOL recordedPace;
@@ -72,6 +79,8 @@ FOUNDATION_EXPORT const NSUInteger LSRouteArchiveMaximumStops;
 @property (nonatomic) BOOL smooth;
 @property (nonatomic) NSInteger acceleration;   // 0 gentle, 1 normal, 2 sporty
 @property (nonatomic) double stopDwell;         // seconds at each planned stop, 0 to 3600
+@property (nonatomic) NSInteger variation;      // 0 exact to 5 loose: how much the speed drifts
+@property (nonatomic) NSUInteger variationSeed; // the drift's pattern; 0 when none was picked yet
 - (BOOL)isValid;
 - (NSDictionary *)dictionaryRepresentation;
 + (nullable instancetype)playbackFromDictionary:(nullable id)dictionary;
@@ -98,7 +107,7 @@ FOUNDATION_EXPORT const NSUInteger LSRouteArchiveMaximumStops;
 @property (nonatomic, copy) NSString *name;
 @property (nonatomic, strong) NSDate *createdAt;
 @property (nonatomic, copy) NSArray<LSArchivedPlace *> *places;
-// "walking" or "driving": the kind of streets the route follows.
+// "walking", "driving" or "direct": the kind of streets the route follows, if any.
 @property (nonatomic, copy) NSString *path;
 @property (nonatomic) BOOL fromTrack;
 // Latitude, longitude pairs of host doubles (the CLLocationCoordinate2D layout), or nil.

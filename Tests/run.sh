@@ -30,7 +30,7 @@ fi
 
 # shellcheck disable=SC2086
 "$CC" -std=c11 -O1 -g -Wall -Wextra $SANITIZE -o "$OUT/motion_tests" \
-    Tests/motion_tests.c Source/RouteMotion.c Source/RouteGeometry.c -lm
+    Tests/motion_tests.c Source/RouteMotion.c Source/RouteGeometry.c Source/LSSpeed.c -lm
 run motion_tests
 # shellcheck disable=SC2086
 "$CC" -std=c11 -O1 -g -Wall -Wextra $SANITIZE -o "$OUT/codec_tests" \

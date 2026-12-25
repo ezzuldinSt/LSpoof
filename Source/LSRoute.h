@@ -5,7 +5,11 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-// The route archive's path names: "driving", "walking", "transit". Unknown names use fallback.
+// A leg that follows no streets: a straight line, or one drawn on the map. Its value lies
+// outside MapKit's transport types, so it must never reach a directions request.
+FOUNDATION_EXPORT const MKDirectionsTransportType LSTransportTypeDirect;
+
+// The route archive's path names: "driving", "walking", "direct", "transit". Unknown names use fallback.
 FOUNDATION_EXPORT NSString *LSArchivePathForTransportType(MKDirectionsTransportType type);
 FOUNDATION_EXPORT MKDirectionsTransportType LSTransportTypeForArchivePath(NSString * _Nullable path, MKDirectionsTransportType fallback);
 
@@ -13,7 +17,10 @@ FOUNDATION_EXPORT MKDirectionsTransportType LSTransportTypeForArchivePath(NSStri
 @interface LSRouteWaypoint : NSObject <NSCopying>
 @property (nonatomic, copy, readonly) NSString *name;
 @property (nonatomic, readonly) CLLocationCoordinate2D coordinate;
+// Seconds a stop waits, 0 to 3600, or NAN to wait as long as the playback options say.
+@property (nonatomic, readonly) double wait;
 + (instancetype)waypointWithName:(nullable NSString *)name coordinate:(CLLocationCoordinate2D)coordinate;
++ (instancetype)waypointWithName:(nullable NSString *)name coordinate:(CLLocationCoordinate2D)coordinate wait:(double)wait;
 @end
 
 // One leg's directions: the path between two consecutive waypoints, Apple's time for it and
@@ -26,6 +33,10 @@ FOUNDATION_EXPORT MKDirectionsTransportType LSTransportTypeForArchivePath(NSStri
 + (nullable instancetype)pathWithRoute:(MKRoute *)route;
 + (nullable instancetype)pathWithPolyline:(MKPolyline *)polyline expectedTravelTime:(NSTimeInterval)time
                             transportType:(MKDirectionsTransportType)transportType;
+// Directions end on the nearest street or footpath. This is the same path carried on in a
+// straight line to the places themselves, such as a pin inside a building, where they are
+// between 3 and 150 m away.
+- (LSRouteLegPath *)pathReachingFrom:(CLLocationCoordinate2D)from to:(CLLocationCoordinate2D)to;
 @end
 
 // One leg of a route: From to the first stop, stop to stop, or the last stop to To.
@@ -107,6 +118,10 @@ FOUNDATION_EXPORT MKDirectionsTransportType LSTransportTypeForArchivePath(NSStri
 // The same path with other leg speeds (km/h, or NAN for the route speed), so a change can
 // apply while the route plays. Shares this route's points and polyline.
 - (nullable instancetype)routeWithLegSpeeds:(NSArray<NSNumber *> *)speeds;
+// The same path with other waits: one per waypoint, seconds or NAN (see LSRouteWaypoint.wait).
+- (nullable instancetype)routeWithWaits:(NSArray<NSNumber *> *)waits;
+// The wait of its own the stop at an index of stopDistances has, or NAN.
+- (double)ownWaitAtStopIndex:(NSUInteger)index;
 // Same points and stops, so playback can carry over from one route to the other.
 - (BOOL)hasSamePathAs:(nullable LSRoute *)route;
 // A leg's part of the path, to build the route again without looking that leg up.

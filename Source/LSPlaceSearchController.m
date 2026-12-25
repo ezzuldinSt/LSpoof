@@ -4,6 +4,9 @@
 #import "LSMapLinks.h"
 #import "BookmarksManager.h"
 #import "PersistenceManager.h"
+#import "SessionController.h"
+#import "LSRealLocation.h"
+#import "LSUnits.h"
 
 #pragma mark - Palette and categories
 
@@ -154,18 +157,6 @@ static NSString *LSShortAddress(MKPlacemark *mark, NSString *name) {
     return title.length && ![title isEqualToString:name] ? title : nil;
 }
 
-static NSString *LSDistanceText(CLLocationDistance meters, BOOL spoken) {
-    static MKDistanceFormatter *brief, *full;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        brief = [[MKDistanceFormatter alloc] init];
-        brief.unitStyle = MKDistanceFormatterUnitStyleAbbreviated;
-        full = [[MKDistanceFormatter alloc] init];
-        full.unitStyle = MKDistanceFormatterUnitStyleFull;
-    });
-    return [(spoken ? full : brief) stringFromDistance:meters];
-}
-
 // Initial bearing of the great circle, in radians clockwise from north.
 static double LSBearing(CLLocationCoordinate2D from, CLLocationCoordinate2D to) {
     double lat1 = from.latitude * M_PI / 180.0, lat2 = to.latitude * M_PI / 180.0;
@@ -202,6 +193,8 @@ typedef NS_ENUM(NSInteger, LSRowKind) {
     LSRowQuery,       // runs a full search for the typed text
     LSRowLink,        // a pasted map link that is opening or could not be read
     LSRowCoordinates, // pushes coordinate entry
+    LSRowReal,        // the phone's real position, found when tapped
+    LSRowApplied,     // the spot the app sees now
     LSRowStatus,      // progress or a hint, not selectable
     LSRowEmpty,       // a centered empty or error state, not selectable
 };
@@ -223,6 +216,8 @@ typedef NS_ENUM(NSInteger, LSRowKind) {
 @property (nonatomic, copy) NSString *spokenValue;
 @property (nonatomic, copy) NSString *hint;
 @property (nonatomic) BOOL busy;
+// Shown with its reason in the detail, but not selectable.
+@property (nonatomic) BOOL unavailable;
 @property (nonatomic, copy) NSString *actionTitle;
 @property (nonatomic, copy) NSString *actionSymbol;
 @property (nonatomic) SEL action;
@@ -359,6 +354,8 @@ typedef NS_ENUM(NSInteger, LSRowKind) {
     self.badge.layer.cornerRadius = size / 2;
     self.tone = LSFillColor(LSToneColor(row.tone));
     self.badge.backgroundColor = self.tone;
+    self.badge.alpha = row.unavailable ? 0.45 : 1;
+    UIColor *titleColor = row.unavailable ? UIColor.secondaryLabelColor : UIColor.labelColor;
     self.glyph.image = [UIImage systemImageNamed:row.symbol] ?: [UIImage systemImageNamed:@"mappin"];
     self.glyph.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithPointSize:round(size * 0.46) weight:UIImageSymbolWeightSemibold];
     // Typed matches are bold against a regular title; plain rows keep a semibold title.
@@ -366,7 +363,7 @@ typedef NS_ENUM(NSInteger, LSRowKind) {
     UIFont *strongTitle = LSFont(UIFontTextStyleBody, UIFontWeightSemibold, 44);
     self.titleLabel.attributedText = LSStyledText(row.title, row.titleHighlights, NSMakeRange(NSNotFound, 0),
                                                   matched ? LSFont(UIFontTextStyleBody, UIFontWeightRegular, 44) : strongTitle, strongTitle,
-                                                  UIColor.labelColor, UIColor.labelColor);
+                                                  titleColor, titleColor);
     self.detailRow.hidden = row.detail.length == 0;
     self.detailLabel.numberOfLines = large ? 0 : 3;
     UIFont *detailFont = LSFont(UIFontTextStyleSubheadline, UIFontWeightRegular, 36);
@@ -388,8 +385,8 @@ typedef NS_ENUM(NSInteger, LSRowKind) {
     self.isAccessibilityElement = YES;
     self.accessibilityLabel = row.spokenLabel ?: (row.detail.length ? [NSString stringWithFormat:@"%@, %@", row.title, row.detail] : row.title);
     self.accessibilityValue = row.busy ? @"Loading" : row.spokenValue;
-    self.accessibilityHint = row.busy ? nil : row.hint;
-    self.accessibilityTraits = UIAccessibilityTraitButton;
+    self.accessibilityHint = row.busy || row.unavailable ? nil : row.hint;
+    self.accessibilityTraits = UIAccessibilityTraitButton | (row.unavailable ? UIAccessibilityTraitNotEnabled : UIAccessibilityTraitNone);
 }
 - (void)prepareForReuse {
     [super prepareForReuse];
@@ -529,6 +526,11 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
 // Saved places and recents, offered before typing and matched while typing.
 @property (nonatomic, strong) NSArray<NSDictionary *> *saved;
 @property (nonatomic, strong) NSArray<NSDictionary *> *recents;
+// The phone's real position, looked up when its row is tapped.
+@property (nonatomic, strong) LSRealLocation *realLocation;
+@property (nonatomic) BOOL realAccess;
+@property (nonatomic) BOOL findingReal;
+@property (nonatomic, copy) NSString *realFailure;
 @property (nonatomic, strong) NSArray<LSSearchSection *> *sections;
 @property (nonatomic, copy) NSString *pendingAnnouncement;
 @property (nonatomic) NSUInteger announcedRevision;
@@ -682,6 +684,7 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
     }
     self.saved = saved;
     self.recents = recents;
+    self.realAccess = LSRealLocation.hasAccess;
 }
 
 - (void)viewDidAppear:(BOOL)animated {
@@ -1014,6 +1017,7 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
 }
 
 - (void)invalidateRequests {
+    [self stopFindingRealLocation];
     self.revision++;
     self.completer.delegate = nil;
     [self.completer cancel];
@@ -1264,6 +1268,11 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
         self.phase == LSSearchPhaseSuggesting || self.phase == LSSearchPhaseSearching;
 }
 - (void)pauseWork {
+    // A position that arrives later must not close the chooser from behind another screen.
+    if (self.findingReal && !self.closed) {
+        [self stopFindingRealLocation];
+        [self rebuild];
+    }
     if (self.closed || self.phase == LSSearchPhasePaused || ![self hasWorkInFlight]) return;
     self.pausedPhase = self.phase;
     [self invalidateRequests];
@@ -1288,6 +1297,12 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
 - (void)foregrounded:(NSNotification *)note {
     if (!self.view.window || ![self isOwnScene:note]) return;
     [self resumeWork];
+    // Access may have been given in the Settings app meanwhile.
+    BOOL access = LSRealLocation.hasAccess;
+    if (access == self.realAccess || self.closed) return;
+    self.realAccess = access;
+    self.realFailure = nil;
+    [self rebuild];
 }
 
 #pragma mark Rows
@@ -1438,7 +1453,82 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
     return [LSSearchSection sectionWithTitle:nil rows:@[row] footer:nil];
 }
 
+// Where the phone really is, and where the app sees it now (#34). Both always show, and say
+// why when there is nothing to use.
+- (LSSearchSection *)currentSection {
+    LSSearchRow *real = [LSSearchRow rowWithKind:LSRowReal title:@"My real location"];
+    real.symbol = @"location.fill";
+    real.tone = LSToneNeutral;
+    real.unavailable = !self.realAccess;
+    real.busy = self.findingReal;
+    real.detail = !self.realAccess ? @"This app has no location access"
+        : (self.findingReal ? @"Finding your position…" : (self.realFailure ?: (LSRealLocation.isApproximate ? @"Only roughly: Precise Location is off for this app"
+                                                                                                 : @"Where your phone is, not what the app sees")));
+    real.hint = @"Finds your real position and uses it. The app itself doesn’t receive it.";
+    LSSearchRow *applied = [LSSearchRow rowWithKind:LSRowApplied title:@"Applied location"];
+    applied.symbol = @"mappin.and.ellipse";
+    CLLocation *location = LSSessionController.shared.snapshot.location;
+    if (location) {
+        NSString *name = [self appliedName:location.coordinate], *coordinates = LSCoordinateText(location.coordinate);
+        applied.detail = name ? [NSString stringWithFormat:@"%@ · %@", name, coordinates] : coordinates;
+        applied.detailMonospaced = NSMakeRange(applied.detail.length - coordinates.length, coordinates.length);
+        applied.hint = @"Uses the spot the app sees now.";
+    } else {
+        applied.unavailable = YES;
+        applied.detail = @"Nothing is applied right now";
+    }
+    return [LSSearchSection sectionWithTitle:@"Current location" rows:@[real, applied] footer:nil];
+}
+
+// The saved or recent name of a held spot; a moving one has none.
+- (NSString *)appliedName:(CLLocationCoordinate2D)coordinate {
+    if (LSSessionController.shared.snapshot.mode != LSSessionModeStatic) return nil;
+    NSString *name = [BookmarksManager.shared bookmarkNearCoordinate:coordinate].name;
+    for (NSDictionary *recent in name ? @[] : PersistenceManager.shared.recentLocations) {
+        if (fabs([recent[@"LSRecentLat"] doubleValue] - coordinate.latitude) < 1e-6 && fabs([recent[@"LSRecentLon"] doubleValue] - coordinate.longitude) < 1e-6) {
+            return recent[@"LSRecentName"];
+        }
+    }
+    return name;
+}
+
+- (void)findRealLocation {
+    if (self.findingReal || !self.realAccess) return;
+    self.findingReal = YES;
+    self.realFailure = nil;
+    [self rebuild];
+    LSAnnounce(@"Finding your position");
+    if (!self.realLocation) self.realLocation = [[LSRealLocation alloc] init];
+    __weak typeof(self) weakSelf = self;
+    [self.realLocation findWithCompletion:^(CLLocation *location, NSString *failure) {
+        typeof(self) self = weakSelf;
+        if (!self || self.closed) return;
+        self.findingReal = NO;
+        if (location) {
+            [self choose:location.coordinate name:location.horizontalAccuracy > 500 ? @"My approximate location" : @"My real location"];
+            return;
+        }
+        self.realFailure = failure;
+        [self rebuild];
+        LSHapticWarning();
+        LSAnnounce(failure);
+    }];
+}
+
+- (void)stopFindingRealLocation {
+    [self.realLocation cancel];
+    self.findingReal = NO;
+}
+
+- (void)useAppliedLocation {
+    // Read again: a playing route has moved on since the row was drawn.
+    CLLocation *location = LSSessionController.shared.snapshot.location;
+    if (!location) { [self rebuild]; return; }
+    [self choose:location.coordinate name:[self appliedName:location.coordinate] ?: @"Applied location"];
+}
+
 - (void)addShortcutSections:(NSMutableArray<LSSearchSection *> *)sections {
+    [sections addObject:[self currentSection]];
     NSMutableArray<LSSearchRow *> *saved = [NSMutableArray array];
     NSMutableArray<LSSearchRow *> *recent = [NSMutableArray array];
     for (NSDictionary *shortcut in self.saved) [saved addObject:[self rowForShortcut:shortcut match:NSMakeRange(NSNotFound, 0)]];
@@ -1705,7 +1795,7 @@ static NSString *LSRowSizeKey(LSSearchRow *row) {
 }
 
 - (BOOL)rowIsSelectable:(LSSearchRow *)row {
-    return row && row.kind != LSRowStatus && row.kind != LSRowEmpty && !row.busy;
+    return row && row.kind != LSRowStatus && row.kind != LSRowEmpty && !row.busy && !row.unavailable;
 }
 - (BOOL)tableView:(UITableView *)table shouldHighlightRowAtIndexPath:(NSIndexPath *)path {
     (void)table;
@@ -1725,6 +1815,8 @@ static NSString *LSRowSizeKey(LSSearchRow *row) {
         case LSRowQuery: [self runFullSearch]; break;
         case LSRowLink: [self updateForText:self.searchBar.text]; break;
         case LSRowCoordinates: [self enterCoordinates]; break;
+        case LSRowReal: [self findRealLocation]; break;
+        case LSRowApplied: [self useAppliedLocation]; break;
         case LSRowStatus: case LSRowEmpty: break;
     }
 }

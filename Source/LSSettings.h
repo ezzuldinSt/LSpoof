@@ -10,6 +10,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic) BOOL showRealLocation;
 @property (nonatomic) BOOL showFloatingButton;
 @property (nonatomic) BOOL continueInBackground;
+// An LSUnitPreference value.
+@property (nonatomic) NSInteger units;
 + (instancetype)storedSettings;
 - (BOOL)isValid;
 - (void)writeToStore;

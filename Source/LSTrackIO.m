@@ -29,7 +29,10 @@ static BOOL LSPointHasPosition(const LSTrackPoint *point) {
 static NSString *LSActivityFromText(NSString *text) {
     NSString *value = [[text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
     if (!value.length) return nil;
-    for (NSString *word in @[ @"walk", @"hik", @"run", @"jog", @"trail", @"foot" ]) {
+    for (NSString *word in @[ @"run", @"jog" ]) {
+        if ([value containsString:word]) return @"running";
+    }
+    for (NSString *word in @[ @"walk", @"hik", @"trail", @"foot" ]) {
         if ([value containsString:word]) return @"walking";
     }
     for (NSString *word in @[ @"bik", @"cycl", @"ride", @"bicycl" ]) {
@@ -43,6 +46,7 @@ static NSString *LSActivityFromText(NSString *text) {
 
 static int LSFitSportForActivity(NSString *activity) {
     if ([activity isEqualToString:@"walking"]) return LSFitSportWalking;
+    if ([activity isEqualToString:@"running"]) return LSFitSportRunning;
     if ([activity isEqualToString:@"cycling"]) return LSFitSportCycling;
     if ([activity isEqualToString:@"driving"]) return LSFitSportDriving;
     return LSFitSportGeneric;
@@ -191,6 +195,8 @@ static NSString *LSLocalName(NSString *name) {
     else if ([local isEqualToString:@"activity"] && _sawTCX && !_activity) {
         for (NSString *key in attributeDict) {
             if ([LSLocalName(key) isEqualToString:@"sport"]) _activity = LSActivityFromText([attributeDict objectForKey:key]);
+            // TCX has no walking: a walk is filed under Running, so that name says only "on foot".
+            if ([_activity isEqualToString:@"running"]) _activity = @"walking";
         }
     }
 }
@@ -334,7 +340,7 @@ static NSString *LSLocalName(NSString *name) {
 
 + (NSData *)TCXDataForPoints:(const LSTrackPoint *)points count:(NSUInteger)count name:(NSString *)name activity:(NSString *)activity {
     // TCX knows Running, Biking and Other. Times are required, so untimed points are skipped.
-    NSString *sport = [activity isEqualToString:@"cycling"] ? @"Biking" : ([activity isEqualToString:@"walking"] ? @"Running" : @"Other");
+    NSString *sport = [activity isEqualToString:@"cycling"] ? @"Biking" : ([activity isEqualToString:@"walking"] || [activity isEqualToString:@"running"] ? @"Running" : @"Other");
     double start = NAN, end = NAN, totalDistance = 0.0, maxSpeed = 0.0;
     for (NSUInteger i = 0; i < count; i++) {
         if (!isfinite(points[i].time) || !LSPointHasPosition(&points[i])) continue;

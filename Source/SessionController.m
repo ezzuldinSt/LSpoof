@@ -1,6 +1,8 @@
 #import "SessionController.h"
 #import "PersistenceManager.h"
 #import "LSSettings.h"
+#import "LSSpeed.h"
+#import "LSUnits.h"
 #import <UIKit/UIKit.h>
 #import <os/lock.h>
 
@@ -163,12 +165,23 @@ NSNotificationName const LSSessionDidChangeNotification = @"LSSessionDidChange";
     return started;
 }
 
+// A drift pattern for a run whose speed varies: the one it already has, or a new one, so the
+// same route played twice doesn't slow down at the same doors.
+static LSPlaybackOptions *LSOptionsWithPattern(LSPlaybackOptions *options, NSUInteger current) {
+    NSUInteger seed = current ?: options.variationSeed;
+    if (seed == 0 && options.variation > 0) seed = LSNewVariationSeed();
+    if (seed == options.variationSeed) return options;
+    LSPlaybackOptions *seeded = [options copy];
+    seeded.variationSeed = seed;
+    return seeded;
+}
+
 // Main thread. routeID nil is a new run, written to disk; otherwise it continues that one.
 - (BOOL)beginRoute:(LSRoute *)route options:(LSPlaybackOptions *)options covered:(double)covered wait:(double)wait routeID:(nullable NSString *)routeID {
     BOOL wasOff = self.snapshot.mode == LSSessionModeOff;
     LSRouteSimulator *simulator = [LSRouteSimulator shared];
     LSPlaybackOptions *previous = simulator.options;
-    simulator.options = options;
+    simulator.options = LSOptionsWithPattern(options, 0);
     // The engine validates the complete replacement before stopping the old route.
     BOOL started = covered > 0 || wait > 0 ? [simulator startWithRoute:route covered:covered waitRemaining:wait] : [simulator startWithRoute:route];
     if (!started) {
@@ -302,7 +315,8 @@ NSNotificationName const LSSessionDidChangeNotification = @"LSSessionDidChange";
     if (![options isKindOfClass:LSPlaybackOptions.class] || !options.isValid) return NO;
     [self onMain:^{
         LSRouteSimulator *simulator = [LSRouteSimulator shared];
-        simulator.options = options;
+        // The playing run keeps its drift pattern, whatever else changes.
+        simulator.options = LSOptionsWithPattern(options, simulator.options.variationSeed);
         if (simulator.isSimulating) {
             // A resume continues at the speed and motion it last had.
             [self saveCheckpoint:[self currentCheckpoint]];
@@ -313,14 +327,9 @@ NSNotificationName const LSSessionDidChangeNotification = @"LSSessionDidChange";
     return YES;
 }
 
-// Small steps at walking pace, bigger ones at driving speeds.
+// Round values of the unit the speed is shown in.
 static double LSNextSpeed(double kmh, NSInteger direction) {
-    static const double steps[] = {1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80, 90, 100,
-                                   110, 120, 130, 150, 175, 200, 250, 300, 400, 500};
-    size_t count = sizeof(steps) / sizeof(steps[0]);
-    if (direction > 0) { for (size_t i = 0; i < count; i++) if (steps[i] > kmh + 0.01) return steps[i]; return 500; }
-    for (size_t i = count; i > 0; i--) if (steps[i - 1] < kmh - 0.01) return steps[i - 1];
-    return 1;
+    return LSNextSpeedKmh(kmh, direction > 0 ? 1 : -1, LSUsesMiles());
 }
 
 static double LSNextMultiplier(double multiplier, NSInteger direction) {

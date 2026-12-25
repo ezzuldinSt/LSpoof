@@ -19,7 +19,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) const LSTrackPoint *points;
 // Every point has a time and the times never go backwards.
 @property (nonatomic, readonly) BOOL hasTimes;
-// "walking", "cycling", "driving" or nil when the file doesn't say.
+// "walking", "running", "cycling", "driving" or nil when the file doesn't say.
 @property (nonatomic, copy, nullable) NSString *activity;
 @property (nonatomic, copy) NSString *format;
 @end
