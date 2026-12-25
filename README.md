@@ -393,11 +393,11 @@ A link has one travel mode for the whole trip, so it uses the first leg's. When 
 
 ### Save places and routes
 
-<p align="center"><img src="assets/readme/guide-saved.svg" width="100%" alt="Guide: open Saved, tap the more button or touch and hold a row, then apply, save, copy or share it."></p>
+<p align="center"><img src="assets/readme/guide-saved.svg" width="100%" alt="Guide: open Saved, tap the more button or touch and hold a row, then apply, rename, copy or share it."></p>
 
 - **Tap** a saved or recent place to preview it on the Location tab, then **Apply** it.
 - **Swipe right** to apply it straight away, **swipe left** to rename or delete it.
-- **Touch and hold** (or tap **···**) for a map preview and a menu: Preview, Rename, Copy, Share, Wander radius, Move and Delete.
+- **Touch and hold** (or tap **···**) for a map preview and a menu: Apply now, Show on map, Rename, Copy, Share, Wander radius, Move and Delete.
 - **Recently applied** keeps your last five spots, so a place you used is never lost.
 
 <details>
