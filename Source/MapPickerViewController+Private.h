@@ -16,6 +16,8 @@ typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpo
 @interface LSStopAnnotation : MKPointAnnotation @end
 @interface LSMovingAnnotation : MKPointAnnotation @end
 @interface LSRealAnnotation : MKPointAnnotation @end
+// A place's name, or its coordinates while it has none.
+FOUNDATION_EXPORT NSString *LSPlaceText(id<MKAnnotation> place);
 
 @interface MapPickerViewController () <UITableViewDataSource, UITableViewDelegate, UIDocumentPickerDelegate>
 @property (nonatomic) LSPickerTab tab;
@@ -52,7 +54,7 @@ typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpo
 @property (nonatomic) CLLocationCoordinate2D selectedCoordinate;
 @property (nonatomic) BOOL hasSelection;
 @property (nonatomic, copy) NSString *selectedName;
-@property (nonatomic, strong) MKPointAnnotation *pin;
+@property (nonatomic, strong, nullable) MKPointAnnotation *pin;
 @property (nonatomic, strong, nullable) MKCircle *radiusCircle;
 @property (nonatomic, strong, nullable) LSMovingAnnotation *appliedPin;
 @property (nonatomic, strong, nullable) LSRealAnnotation *realPin;
@@ -101,6 +103,9 @@ typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpo
 @property (nonatomic) BOOL draftRecordedPace;
 @property (nonatomic) double draftPaceMultiplier;
 @property (nonatomic) BOOL routeDraftChanged;
+// The planner is folded over the route that plays or has just arrived: the map only shows it, until
+// Edit route opens the planner again.
+@property (nonatomic) BOOL routeFolded;
 @property (nonatomic, strong) UIButton *recordedChip;
 @property (nonatomic, strong) UIButton *motionButton;
 @property (nonatomic, strong) UIButton *waitButton;
@@ -122,6 +127,8 @@ typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpo
 - (void)updateWorkspace;
 - (void)updateFooter;
 - (void)refreshSession;
+// After folding or unfolding the planner: the hint on the map and what can be dragged there.
+- (void)routeFoldChanged;
 - (void)setSelection:(CLLocationCoordinate2D)coordinate name:(NSString *)name;
 - (void)renderSelectedLocation;
 - (void)openPlaceChooser:(NSString *)title coordinate:(CLLocationCoordinate2D)coordinate completion:(void (^)(CLLocationCoordinate2D, NSString *))completion;
@@ -349,7 +356,6 @@ FOUNDATION_EXPORT NSURL * _Nullable LSWriteTrackFile(NSData *trackPoints, NSStri
 @end
 // Garages, drive-thrus and gates: what kind of place a stop or To is (#34;
 // MapPickerViewController+Places.m).
-FOUNDATION_EXPORT NSString *LSVisitSymbol(int kind);
 @interface MapPickerViewController (LSPlacesUI)
 - (void)buildVisitButtons;
 - (void)updateVisitButtons;

@@ -23,6 +23,14 @@ FOUNDATION_EXPORT NSString *LSHaltName(int kind);
 FOUNDATION_EXPORT NSString * _Nullable LSVisitState(LSRouteSimulator *engine);
 // Waiting at a stop that is a gate or a garage; nil at any other.
 FOUNDATION_EXPORT NSString * _Nullable LSVisitWait(LSRouteSimulator *engine);
+// The SF Symbol of a kind of place (an LSVisitKind).
+FOUNDATION_EXPORT NSString *LSVisitSymbol(int kind);
+// What a playing route is doing right now, in the same words everywhere it is shown: "Moving", "Red
+// light", "In the garage, floor 3", "Paused". symbol gets its SF Symbol. heldUp says that it is
+// standing, or that the app hears nothing of it (a tunnel). remaining gets the seconds a wait still
+// takes, NAN without one.
+FOUNDATION_EXPORT NSString *LSPlaybackState(LSRouteSimulator *engine, NSString * _Nullable __autoreleasing * _Nullable symbol,
+                                            BOOL * _Nullable heldUp, double * _Nullable remaining);
 // How far a factor of the limit is over or under it: "+10 %", "10 percent over"; nil at the limit.
 FOUNDATION_EXPORT NSString * _Nullable LSOverLimit(double factor, BOOL spoken);
 // The limit where the location is, as the speed set: "Limit 50 km/h · +10 %".

@@ -1,4 +1,5 @@
 #import "LSPlaceSearchController.h"
+#import "LSPlaceNames.h"
 #import "LSCoordinateEntryController.h"
 #import "LSUI.h"
 #import "LSMapLinks.h"
@@ -221,7 +222,7 @@ typedef NS_ENUM(NSInteger, LSRowKind) {
 @property (nonatomic, copy) NSString *actionTitle;
 @property (nonatomic, copy) NSString *actionSymbol;
 @property (nonatomic) SEL action;
-// Radians clockwise from north, from the map center to this place; NAN when not shown.
+// Radians clockwise from north, from where distances are measured to this place; NAN when not shown.
 @property (nonatomic) double bearing;
 @end
 @implementation LSSearchRow
@@ -1224,7 +1225,8 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
         return;
     }
     if (options & LSSearchSortByDistance && LSRegionUsable(self.searchRegion)) {
-        CLLocation *center = [[CLLocation alloc] initWithLatitude:self.searchRegion.center.latitude longitude:self.searchRegion.center.longitude];
+        CLLocationCoordinate2D origin = [self distanceOrigin:NULL];
+        CLLocation *center = [[CLLocation alloc] initWithLatitude:origin.latitude longitude:origin.longitude];
         NSMutableArray<NSArray *> *measured = [NSMutableArray arrayWithCapacity:valid.count];
         for (MKMapItem *item in valid) {
             CLLocation *place = [[CLLocation alloc] initWithLatitude:item.placemark.coordinate.latitude longitude:item.placemark.coordinate.longitude];
@@ -1307,22 +1309,45 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
 
 #pragma mark Rows
 
+// Where distances are measured from: the applied spot, as on the Saved tab, when the map shows it and
+// it stands still; else the center of the map. The lists say which.
+- (CLLocationCoordinate2D)distanceOrigin:(BOOL *)applied {
+    MKCoordinateRegion region = self.searchRegion;
+    LSSessionSnapshot *snapshot = LSSessionController.shared.snapshot;
+    CLLocationCoordinate2D spot = kCLLocationCoordinate2DInvalid;
+    if (snapshot.mode == LSSessionModeStatic && PersistenceManager.shared.hasStoredCoordinate) spot = PersistenceManager.shared.spoofCoordinate;
+    else if (snapshot.mode == LSSessionModePaused && snapshot.location) spot = snapshot.location.coordinate;
+    BOOL near = CLLocationCoordinate2DIsValid(spot) && fabs(spot.latitude - region.center.latitude) <= region.span.latitudeDelta / 2
+        && fabs(remainder(spot.longitude - region.center.longitude, 360)) <= region.span.longitudeDelta / 2;
+    if (applied) *applied = near;
+    return near ? spot : region.center;
+}
+- (nullable NSString *)distanceNote {
+    if (!LSRegionUsable(self.searchRegion)) return nil;
+    BOOL applied = NO;
+    [self distanceOrigin:&applied];
+    return applied ? @"Distances are from the applied location." : @"Distances are from the center of the map.";
+}
 - (NSString *)distanceTo:(CLLocationCoordinate2D)coordinate spoken:(BOOL)spoken {
     if (!LSRegionUsable(self.searchRegion) || !CLLocationCoordinate2DIsValid(coordinate)) return nil;
-    CLLocation *center = [[CLLocation alloc] initWithLatitude:self.searchRegion.center.latitude longitude:self.searchRegion.center.longitude];
+    BOOL applied = NO;
+    CLLocationCoordinate2D from = [self distanceOrigin:&applied];
+    CLLocation *origin = [[CLLocation alloc] initWithLatitude:from.latitude longitude:from.longitude];
     CLLocation *place = [[CLLocation alloc] initWithLatitude:coordinate.latitude longitude:coordinate.longitude];
-    CLLocationDistance meters = [center distanceFromLocation:place];
+    CLLocationDistance meters = [origin distanceFromLocation:place];
+    if (applied && meters < 5) return spoken ? @"applied now" : @"Applied now";
     NSString *text = LSDistanceText(meters, spoken);
     if (!spoken) return text;
     double bearing = [self bearingTo:coordinate];
-    return isnan(bearing) ? [text stringByAppendingString:@" from the map center"]
-                          : [NSString stringWithFormat:@"%@ %@ of the map center", text, LSCompassName(bearing)];
+    NSString *center = applied ? @"applied location" : @"map center";
+    return isnan(bearing) ? [NSString stringWithFormat:@"%@ from the %@", text, center]
+                          : [NSString stringWithFormat:@"%@ %@ of the %@", text, LSCompassName(bearing), center];
 }
 
-// Which way the place lies from the map center; NAN when it is practically at the center.
+// Which way the place lies from there; NAN when it is practically the same spot.
 - (double)bearingTo:(CLLocationCoordinate2D)coordinate {
     if (!LSRegionUsable(self.searchRegion) || !CLLocationCoordinate2DIsValid(coordinate)) return NAN;
-    CLLocationCoordinate2D center = self.searchRegion.center;
+    CLLocationCoordinate2D center = [self distanceOrigin:NULL];
     CLLocation *from = [[CLLocation alloc] initWithLatitude:center.latitude longitude:center.longitude];
     CLLocation *to = [[CLLocation alloc] initWithLatitude:coordinate.latitude longitude:coordinate.longitude];
     if ([from distanceFromLocation:to] < 25) return NAN;
@@ -1480,16 +1505,20 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
     return [LSSearchSection sectionWithTitle:@"Current location" rows:@[real, applied] footer:nil];
 }
 
-// The saved or recent name of a held spot; a moving one has none.
+// The name of a held spot, asked for when it has none yet; a moving one has none.
 - (NSString *)appliedName:(CLLocationCoordinate2D)coordinate {
     if (LSSessionController.shared.snapshot.mode != LSSessionModeStatic) return nil;
-    NSString *name = [BookmarksManager.shared bookmarkNearCoordinate:coordinate].name;
-    for (NSDictionary *recent in name ? @[] : PersistenceManager.shared.recentLocations) {
-        if (fabs([recent[@"LSRecentLat"] doubleValue] - coordinate.latitude) < 1e-6 && fabs([recent[@"LSRecentLon"] doubleValue] - coordinate.longitude) < 1e-6) {
-            return recent[@"LSRecentName"];
-        }
-    }
-    return name;
+    // The spot itself, not where it is wandering just now.
+    PersistenceManager *store = PersistenceManager.shared;
+    if (store.hasStoredCoordinate) coordinate = store.spoofCoordinate;
+    NSString *name = LSKnownPlaceName(coordinate);
+    if (name) return name;
+    __weak typeof(self) weakSelf = self;
+    [LSPlaceNames.shared lookUp:coordinate completion:^(BOOL found) {
+        typeof(self) self = weakSelf;
+        if (self && !self.closed && found && self.phase == LSSearchPhaseIdle) [self rebuild];
+    }];
+    return nil;
 }
 
 - (void)findRealLocation {
@@ -1533,7 +1562,7 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
     NSMutableArray<LSSearchRow *> *recent = [NSMutableArray array];
     for (NSDictionary *shortcut in self.saved) [saved addObject:[self rowForShortcut:shortcut match:NSMakeRange(NSNotFound, 0)]];
     for (NSDictionary *shortcut in self.recents) [recent addObject:[self rowForShortcut:shortcut match:NSMakeRange(NSNotFound, 0)]];
-    NSString *note = LSRegionUsable(self.searchRegion) ? @"Distances are measured from the center of the map." : nil;
+    NSString *note = [self distanceNote];
     if (saved.count) [sections addObject:[LSSearchSection sectionWithTitle:@"Saved places" rows:saved footer:recent.count ? nil : note]];
     if (recent.count) [sections addObject:[LSSearchSection sectionWithTitle:@"Recent" rows:recent footer:note]];
     if (!saved.count && !recent.count) {
@@ -1570,8 +1599,8 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
     for (MKMapItem *item in self.places) [rows addObject:[self rowForItem:item]];
     BOOL category = self.category >= 0;
     NSString *title = category ? [NSString stringWithFormat:@"%@ %@", [self categoryTitle], [self nearText]] : (self.placesTitle ?: @"Results");
-    NSString *footer = !LSRegionUsable(self.searchRegion) ? nil :
-        (category ? @"Nearest first, measured from the center of the map." : @"Distances are measured from the center of the map.");
+    NSString *footer = [self distanceNote];
+    if (footer && category) footer = [@"Nearest first. " stringByAppendingString:footer];
     return [LSSearchSection sectionWithTitle:title rows:rows footer:footer];
 }
 

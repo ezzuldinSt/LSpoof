@@ -512,12 +512,15 @@ static UIView *LSSettingsInset(UIView *view) {
     wrap.layoutMarginsRelativeArrangement = YES;
     return wrap;
 }
-static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *footer) {
+static UIView *LSSettingsSectionWithNote(NSString *header, UIView *card, UILabel *note) {
     NSMutableArray<UIView *> *views = [NSMutableArray array];
     if (header) [views addObject:LSSettingsInset(LSSectionLabel(header))];
     [views addObject:card];
-    if (footer) [views addObject:LSSettingsInset(LSSettingsDetail(footer))];
+    if (note) [views addObject:LSSettingsInset(note)];
     return LSStack(views, LSSpaceS);
+}
+static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *footer) {
+    return LSSettingsSectionWithNote(header, card, footer ? LSSettingsDetail(footer) : nil);
 }
 
 #pragma mark - Controller
@@ -535,6 +538,7 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
 @property (nonatomic) double lastDetent;
 @property (nonatomic) CFTimeInterval lastDragTick;
 @property (nonatomic, strong) UIView *radiusRow;
+@property (nonatomic, strong) UILabel *wanderNote;
 @property (nonatomic, strong) UISegmentedControl *unitsSegment;
 @property (nonatomic, strong) UILabel *unitsDetail;
 @property (nonatomic, strong) UISwitch *fluctuationSwitch, *rememberSwitch, *realSwitch, *openerSwitch, *backgroundSwitch;
@@ -727,8 +731,15 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
     self.radiusRow.accessibilityElements = @[self.radiusSlider, self.radiusField, self.radiusErrorRow.arrangedSubviews.lastObject];
     self.radiusRow.hidden = !self.fluctuationSwitch.on;
     self.radiusRow.alpha = self.fluctuationSwitch.on ? 1 : 0;
-    return LSSettingsSection(@"Wander", LSSettingsCard(@[toggle, self.radiusRow]),
-                             @"Drag the circle to resize it; its streets are about 100 m apart. Outdoors a phone is usually accurate to 5–20 m, so a small radius looks most natural. Saved places can set their own radius.");
+    self.wanderNote = LSSettingsDetail(@"");
+    [self updateWanderNote];
+    return LSSettingsSectionWithNote(@"Wander", LSSettingsCard(@[toggle, self.radiusRow]), self.wanderNote);
+}
+// The circle is explained only while it is there.
+- (void)updateWanderNote {
+    self.wanderNote.text = self.fluctuationSwitch.on
+        ? @"Drag the circle to resize it; its streets are about 100 m apart. Outdoors a phone is usually accurate to 5–20 m, so a small radius looks most natural. Saved places can set their own radius."
+        : @"Off, a held spot stays exactly where it is. Saved places can set their own radius.";
 }
 - (UIView *)screenSection {
     UIView *real = [self switchRow:@"Real location on map" detail:@"A separate marker; the app still sees the spoof"
@@ -1007,6 +1018,7 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
 - (void)setRadiusRowVisible:(BOOL)visible {
     if (self.radiusRow.hidden == !visible) return;
     if (visible) [self syncSliderToField];
+    [self updateWanderNote];
     LSAnimate(^{
         self.radiusRow.hidden = !visible;
         self.radiusRow.alpha = visible ? 1 : 0;

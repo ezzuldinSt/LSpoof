@@ -1,4 +1,5 @@
 #import "MapPickerViewController+Private.h"
+#import "LSPlaceNames.h"
 #import "PersistenceManager.h"
 #import "LSMapLinks.h"
 #import "LSTrackIO.h"
@@ -26,35 +27,8 @@ static BOOL ls_routeExplained = NO;
 
 static NSString *LSDistance(double meters) { return LSDistanceText(meters, NO); }
 static NSString *LSSpokenDistance(double meters) { return LSDistanceText(meters, YES); }
-static NSDateComponentsFormatter *LSDurationFormatter(NSDateComponentsFormatterUnitsStyle style) {
-    static NSMutableDictionary<NSNumber *, NSDateComponentsFormatter *> *cache;
-    if (!cache) cache = [NSMutableDictionary dictionary];
-    NSDateComponentsFormatter *formatter = cache[@(style)];
-    if (!formatter) {
-        formatter = [[NSDateComponentsFormatter alloc] init];
-        formatter.unitsStyle = style;
-        cache[@(style)] = formatter;
-    }
-    return formatter;
-}
 static NSString *LSDuration(double seconds) {
-    if (!isfinite(seconds)) return @"—";
-    if (seconds < 60) return @"under 1 min";
-    NSDateComponentsFormatter *formatter = LSDurationFormatter(NSDateComponentsFormatterUnitsStyleAbbreviated);
-    formatter.allowedUnits = NSCalendarUnitHour | NSCalendarUnitMinute;
-    return [formatter stringFromTimeInterval:seconds] ?: @"—";
-}
-// Rounded up, so a countdown never reads "0 min" while the location still moves.
-static NSString *LSTimeText(double seconds, BOOL spoken) {
-    if (!isfinite(seconds)) return @"—";
-    seconds = MAX(0, seconds);
-    NSDateComponentsFormatter *formatter = LSDurationFormatter(spoken ? NSDateComponentsFormatterUnitsStyleFull : NSDateComponentsFormatterUnitsStyleShort);
-    if (seconds < 60) {
-        formatter.allowedUnits = NSCalendarUnitSecond;
-        return [formatter stringFromTimeInterval:ceil(seconds)] ?: @"—";
-    }
-    formatter.allowedUnits = NSCalendarUnitHour | NSCalendarUnitMinute;
-    return [formatter stringFromTimeInterval:ceil(seconds / 60) * 60] ?: @"—";
+    return isfinite(seconds) && seconds < 60 ? @"under 1 min" : LSTimeLeftText(seconds, NO);
 }
 static NSString *LSClockTime(NSDate *date) {
     static NSDateFormatter *formatter;
@@ -83,12 +57,6 @@ static NSString *LSWaitText(double seconds) {
     NSInteger minutes = (NSInteger)(seconds / 60), rest = (NSInteger)fmod(seconds, 60);
     return rest ? [NSString stringWithFormat:@"%ld min %ld s", (long)minutes, (long)rest] : [NSString stringWithFormat:@"%ld min", (long)minutes];
 }
-static NSString *LSClock(double seconds) {
-    NSInteger total = (NSInteger)ceil(MAX(0, seconds));
-    return total >= 3600 ? [NSString stringWithFormat:@"%ld:%02ld:%02ld", (long)(total / 3600), (long)(total / 60 % 60), (long)(total % 60)]
-                         : [NSString stringWithFormat:@"%ld:%02ld", (long)(total / 60), (long)(total % 60)];
-}
-
 // The speed presets, in the order they are offered.
 static const LSTransportMode kLSSpeedModes[] = {LSTransportModeWalking, LSTransportModeJogging, LSTransportModeRunning, LSTransportModeCycling, LSTransportModeDriving};
 static const NSUInteger kLSSpeedModeCount = sizeof kLSSpeedModes / sizeof *kLSSpeedModes;
@@ -647,12 +615,13 @@ static UIButton *LSTransportButton(NSString *symbol, NSString *label, CGFloat di
     return button;
 }
 
-// Live playback: state, the time left as the one big number, speed now, progress with stops,
-// distance done and to go, and the transport controls. The readout is one VoiceOver element.
+// Live playback: the time left as the one big number, speed now, progress with stops, distance
+// done and to go, and the transport controls. What the route is doing stands in the header above,
+// once; only the arrival is told here. The readout is one VoiceOver element.
 @interface LSRouteInstrumentView : UIView
 @property (nonatomic, readonly) UIView *readout;
 @property (nonatomic, readonly) LSStatusChip *stateChip;
-@property (nonatomic, readonly) UILabel *etaLabel;
+@property (nonatomic, readonly) UIView *arrivalRow;
 @property (nonatomic, readonly) UILabel *headingLabel;
 @property (nonatomic, readonly) LSRouteStatView *timeLeft;
 @property (nonatomic, readonly) LSRouteStatView *speedNow;
@@ -667,9 +636,12 @@ static UIButton *LSTransportButton(NSString *symbol, NSString *label, CGFloat di
 @property (nonatomic, readonly) LSAdjustableLabel *speedLabel;
 @property (nonatomic, weak, nullable) LSRoute *boundRoute;
 - (void)setPaused:(BOOL)paused;
+// Without the big button, where the footer has the same one, the speed stands between Slower and Faster.
+- (void)setShowsPlay:(BOOL)shows;
 @end
 @implementation LSRouteInstrumentView {
-    BOOL _paused, _hasPlayState;
+    BOOL _paused, _hasPlayState, _playHidden;
+    UIStackView *_content, *_centered;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
@@ -677,14 +649,10 @@ static UIButton *LSTransportButton(NSString *symbol, NSString *label, CGFloat di
     self.translatesAutoresizingMaskIntoConstraints = NO;
     UIContentSizeCategory large = UIContentSizeCategoryAccessibilityMedium;
     _stateChip = [[LSStatusChip alloc] init];
-    _etaLabel = LSRouteLabel(UIFontTextStyleSubheadline, UIFontWeightSemibold, 26, UIColor.secondaryLabelColor);
-    _etaLabel.textAlignment = NSTextAlignmentRight;
-    // The arrival time takes the space the chip leaves, and wraps first when it runs out. It stays
-    // in the row (empty) while paused or arrived, so the chip is never alone and stretched.
-    [_etaLabel setContentHuggingPriority:UILayoutPriorityDefaultLow - 1 forAxis:UILayoutConstraintAxisHorizontal];
-    [_etaLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultHigh - 1 forAxis:UILayoutConstraintAxisHorizontal];
-    LSTraitStack *top = LSRouteRow(@[_stateChip, _etaLabel], 8, UIStackViewAlignmentCenter, large);
-    top.stackedAlignment = UIStackViewAlignmentLeading;
+    // Leading, so the chip is as wide as its words.
+    UIStackView *arrival = LSStack(@[_stateChip], 0);
+    arrival.alignment = UIStackViewAlignmentLeading;
+    _arrivalRow = arrival;
     _headingLabel = LSLabel(@"", UIFontTextStyleHeadline);
     _headingLabel.font = LSFont(UIFontTextStyleHeadline, UIFontWeightSemibold, 28);
     _timeLeft = [[LSRouteStatView alloc] initHero:YES trailing:NO];
@@ -711,7 +679,7 @@ static UIButton *LSTransportButton(NSString *symbol, NSString *label, CGFloat di
     _detailLabel = LSLabel(@"", UIFontTextStyleSubheadline);
     _detailLabel.textColor = UIColor.secondaryLabelColor;
     _detailLabel.hidden = YES;
-    UIStackView *readout = LSStack(@[top, _headingLabel, figures, barRow, distances, _detailLabel], 10);
+    UIStackView *readout = LSStack(@[_arrivalRow, _headingLabel, figures, barRow, distances, _detailLabel], 10);
     [readout setCustomSpacing:4 afterView:_headingLabel];
     [readout setCustomSpacing:14 afterView:figures];
     [readout setCustomSpacing:4 afterView:barRow];
@@ -726,9 +694,9 @@ static UIButton *LSTransportButton(NSString *symbol, NSString *label, CGFloat di
     _fasterButton = LSTransportButton(@"hare.fill", @"Faster", 52, NO);
     _fasterButton.accessibilityHint = @"Speeds the route up one step.";
     _transportRow = LSRow(@[_slowerButton, _playButton, _fasterButton], 28);
-    UIStackView *centered = LSStack(@[_transportRow], 0);
-    centered.alignment = UIStackViewAlignmentCenter;
-    _transport = LSRouteCollapsible(centered);
+    _centered = LSStack(@[_transportRow], 0);
+    _centered.alignment = UIStackViewAlignmentCenter;
+    _transport = LSRouteCollapsible(_centered);
     _speedLabel = [[LSAdjustableLabel alloc] init];
     _speedLabel.font = LSNumberFont(UIFontTextStyleFootnote, UIFontWeightSemibold, 22);
     _speedLabel.adjustsFontForContentSizeCategory = YES;
@@ -737,6 +705,7 @@ static UIButton *LSTransportButton(NSString *symbol, NSString *label, CGFloat di
     _speedLabel.textColor = UIColor.secondaryLabelColor;
     _speedLabel.accessibilityHint = @"Swipe up or down to change the speed.";
     UIStackView *content = LSStack(@[readout, _transport, _speedLabel], 14);
+    _content = content;
     [content setCustomSpacing:18 afterView:readout];
     [content setCustomSpacing:8 afterView:_transport];
     [self addSubview:content];
@@ -745,6 +714,17 @@ static UIButton *LSTransportButton(NSString *symbol, NSString *label, CGFloat di
         [content.leadingAnchor constraintEqualToAnchor:self.leadingAnchor], [content.trailingAnchor constraintEqualToAnchor:self.trailingAnchor]
     ]];
     return self;
+}
+- (void)setShowsPlay:(BOOL)shows {
+    if (_playHidden == !shows) return;
+    _playHidden = !shows;
+    self.playButton.hidden = !shows;
+    [self.speedLabel removeFromSuperview];
+    if (shows) [_content addArrangedSubview:self.speedLabel];
+    else [_transportRow insertArrangedSubview:self.speedLabel atIndex:1];
+    // The buttons have fixed widths: filling the row gives the rest to the speed.
+    _centered.alignment = shows ? UIStackViewAlignmentCenter : UIStackViewAlignmentFill;
+    _transportRow.spacing = shows ? 28 : 12;
 }
 - (void)setPaused:(BOOL)paused {
     if (_hasPlayState && _paused == paused) return;
@@ -2028,7 +2008,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     [self.routeFromRow viewWithTag:kLSPlannerSeparatorTag].hidden = legs;
     for (NSUInteger index = 0; index < self.routeStops.count; index++) {
         LSStopAnnotation *stop = self.routeStops[index];
-        NSString *place = stop.subtitle.length ? stop.subtitle : LSCoordinateText(stop.coordinate);
+        NSString *place = LSPlaceText(stop);
         // A wait of its own shows beside the stop's number.
         double own = LSLegChoiceOf(stop).wait;
         int visit = [self visitOfPlace:stop].kind;
@@ -2243,7 +2223,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     if (index >= self.routeStops.count) return;
     [self keepDrawing];
     LSStopAnnotation *stop = self.routeStops[index];
-    NSString *place = stop.subtitle.length ? stop.subtitle : LSCoordinateText(stop.coordinate);
+    NSString *place = LSPlaceText(stop);
     [self.mapView removeAnnotation:stop];
     [self.routeStops removeObjectAtIndex:index];
     dispatch_block_t unfold = [self foldSingleLeg];
@@ -2686,9 +2666,9 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     UIView *summary = !self.routeTripCard.hidden ? self.routeTripRow : (!self.routeStatsWrap.hidden ? self.routeStats.firstObject : nil);
     if (UIAccessibilityIsVoiceOverRunning() && summary.window) {
         UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, summary);
-        LSAnnounce([NSString stringWithFormat:@"Route ready, about %@.", LSTimeText(duration, YES)]);
+        LSAnnounce([NSString stringWithFormat:@"Route ready, about %@.", LSTimeLeftText(duration, YES)]);
     } else {
-        LSAnnounce([NSString stringWithFormat:@"Route ready. %@, about %@.", LSSpokenDistance(route.distance), LSTimeText(duration, YES)]);
+        LSAnnounce([NSString stringWithFormat:@"Route ready. %@, about %@.", LSSpokenDistance(route.distance), LSTimeLeftText(duration, YES)]);
     }
 }
 
@@ -3425,7 +3405,8 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     NSArray<LSRouteWaypoint *> *waypoints = self.fetchedRoute.waypoints.count >= 2 ? self.fetchedRoute.waypoints : [self draftWaypoints];
     NSMutableArray *places = [NSMutableArray array];
     for (LSRouteWaypoint *waypoint in waypoints) {
-        NSString *name = [@[@"Map point", @"Track start", @"Track end", @"Start", @"End"] containsObject:waypoint.name] ? nil : waypoint.name;
+        BOOL nameless = LSIsPlaceholderName(waypoint.name) || [@[@"Track start", @"Track end", @"Start", @"End"] containsObject:waypoint.name];
+        NSString *name = nameless ? nil : waypoint.name;
         [places addObject:[LSMapLinkPlace placeWithLatitude:waypoint.coordinate.latitude longitude:waypoint.coordinate.longitude name:name]];
     }
     return places;
@@ -3810,11 +3791,61 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 
 #pragma mark - Panel state
 
+// Places set by a tap or a drag get the name of their street, here and in the built route. YES when
+// one did just now; what is not known yet is asked for.
+- (BOOL)takePlaceNames {
+    if (self.fetchedRoute.fromTrack) return NO;
+    NSMutableArray<MKPointAnnotation *> *places = [NSMutableArray array];
+    if (self.startPin) [places addObject:self.startPin];
+    [places addObjectsFromArray:self.routeStops];
+    if (self.endPin) [places addObject:self.endPin];
+    BOOL named = NO;
+    __weak typeof(self) weakSelf = self;
+    for (MKPointAnnotation *place in places) {
+        if (!LSIsPlaceholderName(place.subtitle)) continue;
+        NSString *name = LSKnownRoutePlaceName(place.coordinate);
+        if (!name.length) {
+            [LSPlaceNames.shared lookUp:place.coordinate completion:^(BOOL found) {
+                typeof(self) self = weakSelf;
+                if (!self || self.closed || !found || ![self takePlaceNames]) return;
+                [self rebuildStopRows];
+                [self updateRouteUI];
+                [self refreshSession];
+            }];
+            continue;
+        }
+        place.subtitle = name;
+        named = YES;
+        MKAnnotationView *view = [self.mapView viewForAnnotation:place];
+        if ([view isKindOfClass:MKMarkerAnnotationView.class]) [self styleRouteAnnotationView:(MKMarkerAnnotationView *)view];
+    }
+    if (named) [self applyPlaceNamesToDraft:places];
+    return named;
+}
+
+// Like a wait, a name needs no directions, and the route that plays takes it as it goes.
+- (void)applyPlaceNamesToDraft:(NSArray<MKPointAnnotation *> *)places {
+    LSRoute *route = self.fetchedRoute;
+    if (!route || route.waypoints.count != places.count) return;
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (NSUInteger index = 0; index < places.count; index++) {
+        CLLocationCoordinate2D here = places[index].coordinate, there = route.waypoints[index].coordinate;
+        if (fabs(here.latitude - there.latitude) > 1e-6 || fabs(here.longitude - there.longitude) > 1e-6) return;
+        [names addObject:places[index].subtitle ?: @""];
+    }
+    LSRoute *updated = [route routeWithPlaceNames:names];
+    if (!updated) return;
+    if (route == LSSessionController.shared.retainedRoute && ![LSSessionController.shared updatePlayingRoute:updated]) return;
+    if (self.savedRouteSource == route) self.savedRouteSource = updated;
+    self.fetchedRoute = updated;
+}
+
 - (void)updateRouteUI {
+    if ([self takePlaceNames]) [self rebuildStopRows];
     for (UIButton *button in @[self.fromButton, self.toButton]) {
         MKPointAnnotation *pin = button == self.fromButton ? self.startPin : self.endPin;
         NSString *name = button == self.fromButton ? @"From" : @"To";
-        NSString *place = pin ? (pin.subtitle.length ? pin.subtitle : LSCoordinateText(pin.coordinate)) : (button == self.fromButton ? @"Choose a starting point" : @"Choose a destination");
+        NSString *place = pin ? LSPlaceText(pin) : (button == self.fromButton ? @"Choose a starting point" : @"Choose a destination");
         LSSetEndpointText(button, place, pin == nil);
         // Only a garage has a way out as well as a way in.
         BOOL counts = button == self.toButton || [self visitOfPlace:pin].kind == LSVisitGarage;
@@ -3918,7 +3949,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         NSTimeInterval duration = [LSRouteSimulator estimatedDurationForRoute:route options:options];
         LSRouteStatView *distance = self.routeStats[0], *time = self.routeStats[1], *stops = self.routeStats[2];
         [distance setValue:LSDistance(route.distance) caption:@"distance" spoken:LSSpokenDistance(route.distance)];
-        [time setValue:LSTimeText(duration, NO) caption:@"trip time" spoken:[NSString stringWithFormat:@"about %@", LSTimeText(duration, YES)]];
+        [time setValue:LSTimeLeftText(duration, NO) caption:@"trip time" spoken:[NSString stringWithFormat:@"about %@", LSTimeLeftText(duration, YES)]];
         NSUInteger count = route.plannedStopCount;
         [stops setValue:[NSString stringWithFormat:@"%lu", (unsigned long)count] caption:count == 1 ? @"stop" : @"stops" spoken:nil];
         stops.superview.hidden = count == 0;
@@ -4092,6 +4123,10 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     BOOL playingDraft = show && self.fetchedRoute && !self.routeDraftChanged && engine.route == self.fetchedRoute;
     if (!playingDraft) self.routeEditorOpen = NO;
     BOOL folded = playingDraft && !self.routeEditorOpen;
+    if (folded != self.routeFolded) {
+        self.routeFolded = folded;
+        [self routeFoldChanged];
+    }
     LSSetHidden(self.routeEndpointsCard, folded, animated);
     LSSetHidden(self.routeTripCard, !folded, animated);
     LSSetHidden(self.routeEditHeader, !(playingDraft && self.routeEditorOpen), animated);
@@ -4138,8 +4173,8 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 // "◉ Home → ⦿ Office · 3 stops · next: Stop 2". Rebuilt when the plan changes and on
 // milestones, not on the playback tick.
 - (void)updateTripSummary {
-    NSString *from = self.startPin ? (self.startPin.subtitle.length ? self.startPin.subtitle : LSCoordinateText(self.startPin.coordinate)) : @"From";
-    NSString *to = self.endPin ? (self.endPin.subtitle.length ? self.endPin.subtitle : LSCoordinateText(self.endPin.coordinate)) : @"To";
+    NSString *from = self.startPin ? LSPlaceText(self.startPin) : @"From";
+    NSString *to = self.endPin ? LSPlaceText(self.endPin) : @"To";
     NSUInteger stops = self.routeStops.count;
     NSString *count = [NSString stringWithFormat:@"%lu %@", (unsigned long)stops, stops == 1 ? @"stop" : @"stops"];
     LSRouteSimulator *engine = LSRouteSimulator.shared;
@@ -4195,7 +4230,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 
 - (NSString *)destinationOfRoute:(LSRoute *)route {
     NSString *name = route.waypoints.count >= 2 ? route.waypoints.lastObject.name : nil;
-    if (!name.length || [@[@"Map point", @"Track end", @"End"] containsObject:name]) return route.name.length ? route.name : @"Applied route";
+    if (LSIsPlaceholderName(name) || [@[@"Track end", @"End"] containsObject:name]) return route.title;
     return [NSString stringWithFormat:@"To %@", name];
 }
 
@@ -4218,11 +4253,11 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     }
     NSUInteger planned = gauge.bar.stopFractions.count;
     NSUInteger reached = complete ? planned : MIN(planned, engine.plannedStopsReached);
-    BOOL paused = active && engine.isPaused;
-    BOOL waiting = active && !paused && engine.isWaitingAtStop;
-    BOOL held = active && !paused && engine.isHeldUp, lost = active && engine.signalLost;
+    BOOL paused = active && engine.isPaused, lost = active && engine.signalLost, heldUp = NO;
+    double wait = NAN;
+    NSString *state = active ? LSPlaybackState(engine, NULL, &heldUp, &wait) : @"Arrived";
     gauge.bar.stopsPassed = reached;
-    gauge.bar.fillColor = paused || waiting || held || lost ? LSCachedWarningColor() : LSCachedRouteColor();
+    gauge.bar.fillColor = heldUp || lost ? LSCachedWarningColor() : LSCachedRouteColor();
     [gauge.bar setProgress:progress animated:YES];
     LSSetText(gauge.percentLabel, LSPercentText(progress));
 
@@ -4234,38 +4269,25 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         [gauge.timeLeft setValue:LSDistance(total) caption:@"travelled" spoken:LSSpokenDistance(total)];
         LSSetText(gauge.doneLabel, @"Whole route done");
         LSSetText(gauge.leftLabel, @"");
-        LSSetText(gauge.etaLabel, @"");
         detail = @"Holding the destination until you replay or replace it.";
-        [spoken addObjectsFromArray:@[@"Arrived", [NSString stringWithFormat:@"%@ travelled", LSSpokenDistance(total)]]];
+        [spoken addObjectsFromArray:@[state, [NSString stringWithFormat:@"%@ travelled", LSSpokenDistance(total)]]];
     } else {
         NSTimeInterval timeLeft = [engine remainingTimeEstimate];
-        NSString *state = paused ? @"Paused" : (waiting ? [NSString stringWithFormat:@"Waiting at stop %lu", (unsigned long)MAX((NSUInteger)1, reached)] : @"Moving");
-        NSString *symbol = paused ? @"pause.circle.fill" : (waiting ? @"hourglass" : @"location.north.line.fill");
-        NSString *visit = paused || waiting ? nil : LSVisitState(engine), *waitingAt = waiting ? LSVisitWait(engine) : nil;
-        if (waitingAt) state = waitingAt;
-        if (visit) { state = visit; symbol = LSVisitSymbol(engine.visitKind); }
-        if (held) {
-            state = LSHaltName(engine.heldUpBy);
-            symbol = engine.heldUpBy == LSMotionHaltGate ? @"hand.raised.fill" : (visit ? LSVisitSymbol(engine.visitKind) : @"exclamationmark.octagon.fill");
-        }
-        else if (lost && !paused) { state = @"In a tunnel"; symbol = @"antenna.radiowaves.left.and.right.slash"; }
-        // No pulse here: the header's status chip already pulses and the knob glides.
-        [gauge.stateChip setTitle:state symbol:symbol color:paused || waiting || held || lost ? LSWarningColor() : LSSuccessColor() active:NO];
-        [gauge.timeLeft setValue:LSTimeText(timeLeft, NO) caption:@"left" spoken:LSTimeText(timeLeft, YES)];
+        BOOL knownArrival = !paused && isfinite(timeLeft) && timeLeft >= 0;
+        NSString *arrives = knownArrival ? LSClockTime([NSDate dateWithTimeIntervalSinceNow:timeLeft]) : nil;
+        [gauge.timeLeft setValue:LSTimeLeftText(timeLeft, NO) caption:arrives ? [NSString stringWithFormat:@"left · arrives %@", arrives] : @"left"
+                          spoken:LSTimeLeftText(timeLeft, YES)];
         double kmh = engine.currentSpeed * 3.6;
         [gauge.speedNow setValue:LSSpeedText(kmh) caption:@"now" spoken:LSSpokenSpeed(kmh)];
         LSSetText(gauge.doneLabel, [NSString stringWithFormat:@"%@ done", LSDistance(covered)]);
         LSSetText(gauge.leftLabel, [NSString stringWithFormat:@"%@ to go", LSDistance(remaining)]);
-        BOOL knownArrival = !paused && isfinite(timeLeft) && timeLeft >= 0;
-        LSSetText(gauge.etaLabel, knownArrival ? [NSString stringWithFormat:@"Arrives %@", LSClockTime([NSDate dateWithTimeIntervalSinceNow:timeLeft])] : @"");
-        if (paused) detail = @"Paused. The location stays put until you resume.";
-        else if (waiting) detail = [NSString stringWithFormat:@"Moving on in %@.", LSClock(engine.waitRemaining)];
-        else if (held) detail = [NSString stringWithFormat:@"Moving on in %@.", LSClock(engine.heldUpRemaining)];
-        if (lost) detail = [NSString stringWithFormat:@"%@%@No signal: your app keeps the last spot from before the tunnel until the exit.", detail, detail.length ? @" " : @""];
-        [spoken addObjectsFromArray:@[state, [NSString stringWithFormat:@"%@ left", LSTimeText(timeLeft, YES)],
+        if (paused) detail = @"The location stays put until you resume.";
+        else if (lost) detail = @"No signal: your app keeps the last spot from before the tunnel until the exit.";
+        [spoken addObjectsFromArray:@[state, [NSString stringWithFormat:@"%@ left", LSTimeLeftText(timeLeft, YES)],
                                       [NSString stringWithFormat:@"%@ to go", LSSpokenDistance(remaining)], LSPercentText(progress),
                                       [NSString stringWithFormat:@"%@ now", LSSpokenSpeed(kmh)]]];
-        if (knownArrival) [spoken addObject:gauge.etaLabel.text];
+        if (arrives) [spoken addObject:[NSString stringWithFormat:@"Arrives %@", arrives]];
+        if (isfinite(wait)) [spoken insertObject:[NSString stringWithFormat:@"moving on in %@", LSTimeLeftText(wait, YES)] atIndex:1];
 
         LSPlaybackOptions *options = engine.options;
         BOOL recorded = options.recordedPace && route.hasTiming;
@@ -4291,14 +4313,18 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         gauge.fasterButton.accessibilityValue = fastest ? @"Fastest speed" : nil;
         gauge.slowerButton.accessibilityValue = slowest ? @"Slowest speed" : nil;
         [gauge setPaused:paused];
+        // The footer pauses the route on this tab, unless another draft wants to replace it.
+        [gauge setShowsPlay:route != self.fetchedRoute || self.routeDraftChanged];
         [self setTripRowPauseAction:paused ? @"Resume route" : @"Pause route"];
     }
     gauge.speedNow.hidden = complete;
-    // Never hidden (it is empty instead), so the chip beside it keeps its own width.
-    if (gauge.etaLabel.hidden) gauge.etaLabel.hidden = NO;
+    if (gauge.arrivalRow.hidden == complete) gauge.arrivalRow.hidden = !complete;
+    if (gauge.headingLabel.hidden == complete) gauge.headingLabel.hidden = !complete;
     gauge.leftLabel.hidden = complete;
     if (gauge.transport.hidden != complete) gauge.transport.hidden = complete;
-    gauge.speedLabel.hidden = complete;
+    // Between Slower and Faster it goes with their row. Hidden by itself, it would leave two buttons
+    // of a fixed width to fill the card, and the card shrank to them.
+    gauge.speedLabel.hidden = complete && gauge.speedLabel.superview != gauge.transportRow;
     LSSetText(gauge.detailLabel, detail);
     gauge.detailLabel.hidden = detail.length == 0;
     if (detail.length) [spoken addObject:detail];
@@ -4334,7 +4360,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     } else if (stops > self.milestoneStops) {
         message = [NSString stringWithFormat:@"Reached stop %lu of %lu.", (unsigned long)stops, (unsigned long)route.plannedStopCount];
     } else if (halfway && !self.milestoneHalfway) {
-        message = [NSString stringWithFormat:@"Halfway. About %@ left.", LSTimeText(engine.remainingTimeEstimate, YES)];
+        message = [NSString stringWithFormat:@"Halfway. About %@ left.", LSTimeLeftText(engine.remainingTimeEstimate, YES)];
     }
     BOOL stopsChanged = stops != self.milestoneStops;
     self.milestoneArrived = complete;
@@ -4485,7 +4511,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     __weak typeof(self) weakSelf = self;
     LSRoute *asked = route;
     LSRoutePlayback *playback = ([self currentVersionOfRoute:route] == self.fetchedRoute ? [self draftOptions] : LSRouteSimulator.shared.options).playback;
-    [self promptRouteName:route.name title:@"Save route" button:@"Save" save:^BOOL(NSString *name) {
+    [self promptRouteName:route.title title:@"Save route" button:@"Save" save:^BOOL(NSString *name) {
         typeof(self) self = weakSelf;
         if (!self) return NO;
         LSRoute *route = [self currentVersionOfRoute:asked];
@@ -4619,12 +4645,12 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         view.markerTintColor = LSFillColor(LSSuccessColor());
         view.glyphText = nil;
         view.glyphImage = [UIImage systemImageNamed:glyph];
-        view.accessibilityLabel = [NSString stringWithFormat:@"From: %@", annotation.subtitle.length ? annotation.subtitle : LSCoordinateText(annotation.coordinate)];
+        view.accessibilityLabel = [NSString stringWithFormat:@"From: %@", LSPlaceText(annotation)];
     } else if ([annotation isKindOfClass:LSDestinationAnnotation.class]) {
         view.markerTintColor = LSFillColor(LSErrorColor());
         view.glyphText = nil;
         view.glyphImage = [UIImage systemImageNamed:@"flag.checkered"];
-        view.accessibilityLabel = [NSString stringWithFormat:@"To: %@", annotation.subtitle.length ? annotation.subtitle : LSCoordinateText(annotation.coordinate)];
+        view.accessibilityLabel = [NSString stringWithFormat:@"To: %@", LSPlaceText(annotation)];
     } else if ([annotation isKindOfClass:LSStopAnnotation.class]) {
         NSUInteger index = [self.routeStops indexOfObject:(LSStopAnnotation *)annotation];
         BOOL passed = index != NSNotFound && index < [self passedStopCount];
@@ -4632,7 +4658,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         view.markerTintColor = passed ? UIColor.systemGrayColor : LSFillColor(LSWarningColor());
         view.glyphImage = passed ? [UIImage systemImageNamed:@"checkmark"] : nil;
         view.glyphText = passed || index == NSNotFound ? nil : [NSString stringWithFormat:@"%lu", (unsigned long)index + 1];
-        NSString *place = annotation.subtitle.length ? annotation.subtitle : LSCoordinateText(annotation.coordinate);
+        NSString *place = LSPlaceText(annotation);
         view.accessibilityLabel = index == NSNotFound ? place : [NSString stringWithFormat:@"Stop %lu%@: %@", (unsigned long)index + 1, passed ? @", passed" : @"", place];
     }
 }

@@ -1,4 +1,5 @@
 #import "OverlayWindow.h"
+#import "LSPlaceNames.h"
 #import "LSRecorder.h"
 #import "LSRoads.h"
 #import "MapPickerViewController.h"
@@ -49,6 +50,7 @@ static const CGFloat kLSOpenerSize = 56;
 static const CGFloat kLSOpenerMargin = 10;      // from the safe area when docked
 static const CGFloat kLSOpenerDiscInset = 4;    // glass rim around the state disc
 static const CGFloat kLSOpenerTabWidth = 30;    // what stays on screen when tucked
+static const CGFloat kLSOpenerRecordDot = 14;   // the red dot while recording, with its rim
 static const NSTimeInterval kLSOpenerIdleDelay = 4;
 
 static NSUserDefaults *LSOpenerDefaults(void) {
@@ -128,23 +130,18 @@ static NSString *LSOpenerSpeedText(void) {
         ? [NSString stringWithFormat:@"Recorded pace ×%@", LSFormatDecimal(options.paceMultiplier, 2)]
         : LSSpeedText(engine.setSpeedKmh);
 }
-static NSString * _Nullable LSOpenerDuration(NSTimeInterval seconds, BOOL spoken) {
-    if (!isfinite(seconds) || seconds <= 0) return nil;
-    if (seconds < 60) return spoken ? @"under a minute" : @"under 1 min";
-    // Made once: the status is rebuilt for every menu open and VoiceOver query.
-    static NSDateComponentsFormatter *shortFormatter, *spokenFormatter;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        shortFormatter = [[NSDateComponentsFormatter alloc] init];
-        spokenFormatter = [[NSDateComponentsFormatter alloc] init];
-        for (NSDateComponentsFormatter *formatter in @[shortFormatter, spokenFormatter]) {
-            formatter.allowedUnits = NSCalendarUnitHour | NSCalendarUnitMinute;
-            formatter.maximumUnitCount = 2;
-        }
-        shortFormatter.unitsStyle = NSDateComponentsFormatterUnitsStyleAbbreviated;
-        spokenFormatter.unitsStyle = NSDateComponentsFormatterUnitsStyleFull;
-    });
-    return [spoken ? spokenFormatter : shortFormatter stringFromTimeInterval:seconds];
+// Seconds the route that plays still stands at a light, a stop or a gate; NAN while it moves.
+static double LSOpenerWait(void) {
+    LSSessionSnapshot *snapshot = LSSessionController.shared.snapshot;
+    double wait = NAN;
+    if (snapshot.mode == LSSessionModeMoving && !snapshot.steered) LSPlaybackState(LSRouteSimulator.shared, NULL, NULL, &wait);
+    return isfinite(wait) ? MAX(0, wait) : NAN;
+}
+// The held spot (not where it is wandering just now), or the last one while spoofing is off.
+static CLLocationCoordinate2D LSOpenerSpot(void) {
+    PersistenceManager *store = PersistenceManager.shared;
+    CLLocation *location = LSSessionController.shared.snapshot.location;
+    return store.hasStoredCoordinate ? store.spoofCoordinate : (location ? location.coordinate : kCLLocationCoordinate2DInvalid);
 }
 // What is happening now: the quick menu's header, or the button's VoiceOver value.
 static NSString *LSOpenerStatus(BOOL spoken) {
@@ -157,30 +154,28 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     LSRouteSimulator *engine = LSRouteSimulator.shared;
     NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithObject:spoken ? LSOpenerAnnouncement(mode) : LSSessionTitle(mode)];
     if (mode == LSSessionModeMoving || mode == LSSessionModePaused) {
-        NSString *percent = [NSString stringWithFormat:spoken ? @"%.0f percent done" : @"%.0f%%", floor(LSOpenerRouteProgress() * 100)];
-        BOOL held = engine.isHeldUp;
-        if (engine.signalLost) [parts insertObject:@"No signal in the tunnel" atIndex:1];
-        NSString *visit = mode == LSSessionModeMoving ? LSVisitState(engine) : nil;
-        if (visit) parts[0] = visit;
-        if (mode == LSSessionModeMoving && (engine.isWaitingAtStop || held)) {
-            parts[0] = held ? LSHaltName(engine.heldUpBy) : (LSVisitWait(engine) ?: @"Waiting at a stop");
-            [parts addObject:percent];
-            double wait = held ? engine.heldUpRemaining : engine.waitRemaining;
-            if (isfinite(wait) && wait > 0) {
-                NSString *rest = wait < 60 ? [NSString stringWithFormat:spoken ? @"%.0f seconds" : @"%.0f s", ceil(wait)] : LSOpenerDuration(wait, spoken);
-                if (rest) [parts addObject:[NSString stringWithFormat:@"moving on in %@", rest]];
-            }
+        double wait = NAN;
+        // The same words as in the picker.
+        parts[0] = LSPlaybackState(engine, NULL, NULL, &wait);
+        if (engine.signalLost) [parts addObject:mode == LSSessionModePaused ? @"no signal in the tunnel" : @"no signal"];
+        [parts addObject:[NSString stringWithFormat:spoken ? @"%.0f percent done" : @"%.0f%%", floor(LSOpenerRouteProgress() * 100)]];
+        if (isfinite(wait)) {
+            [parts addObject:[NSString stringWithFormat:@"moving on in %@", LSTimeLeftText(wait, spoken)]];
         } else {
-            [parts addObject:percent];
-            // Creeping there, whatever speed is set.
+            // Creeping in a garage, whatever speed is set.
             double kmh = engine.currentSpeed * 3.6;
-            [parts addObject:visit ? (spoken ? LSSpokenSpeed(kmh) : LSSpeedText(kmh)) : LSOpenerSpeedText()];
-            NSString *left = mode == LSSessionModeMoving ? LSOpenerDuration([engine remainingTimeEstimate], spoken) : nil;
-            if (left) [parts addObject:[NSString stringWithFormat:@"%@ left", left]];
+            BOOL creeping = mode == LSSessionModeMoving && LSVisitState(engine);
+            [parts addObject:creeping ? (spoken ? LSSpokenSpeed(kmh) : LSSpeedText(kmh)) : LSOpenerSpeedText()];
+            double left = mode == LSSessionModeMoving ? [engine remainingTimeEstimate] : NAN;
+            if (isfinite(left) && left > 0) [parts addObject:[NSString stringWithFormat:@"%@ left", LSTimeLeftText(left, spoken)]];
         }
-    } else if (mode == LSSessionModeStatic && snapshot.location && !spoken) {
-        [parts addObject:LSCoordinateText(snapshot.location.coordinate)];
+    } else if (mode == LSSessionModeStatic) {
+        CLLocationCoordinate2D spot = LSOpenerSpot();
+        NSString *name = LSKnownPlaceName(spot);
+        if (name) [parts addObject:name];
+        else if (!spoken && CLLocationCoordinate2DIsValid(spot)) [parts addObject:LSCoordinateText(spot)];
     }
+    if (spoken && LSRecorder.shared.state == LSRecorderStateRecording) [parts addObject:@"recording your real route"];
     return [parts componentsJoinedByString:spoken ? @", " : @" · "];
 }
 
@@ -264,6 +259,8 @@ static NSString *LSOpenerStatus(BOOL spoken) {
 @property (nonatomic, strong) CAShapeLayer *trackLayer;
 @property (nonatomic, strong) CAShapeLayer *progressLayer;
 @property (nonatomic, strong) UIImageView *glyph;
+@property (nonatomic, strong) UILabel *countdown;
+@property (nonatomic, strong) UIView *recordDot;
 @property (nonatomic, strong) UIImageView *tabGlyph;
 @property (nonatomic, strong) UIView *tabProgress;
 @property (nonatomic, strong) CAShapeLayer *tabTrackLayer;
@@ -279,6 +276,11 @@ static NSString *LSOpenerStatus(BOOL spoken) {
 @property (nonatomic) LSSessionMode shownMode;
 @property (nonatomic) BOOL hasShownMode;
 @property (nonatomic) BOOL shownByHand;
+// While the route waits the disc turns to the paused colour, the ring runs down and the seconds
+// stand in for the arrow.
+@property (nonatomic) BOOL shownWaiting;
+@property (nonatomic) double waitTotal;
+@property (nonatomic) long shownCountdown;
 @property (nonatomic) CFTimeInterval lastRingUpdate;
 @property (nonatomic) CFTimeInterval lastHeadingUpdate;
 @property (nonatomic) CGFloat glyphAngle;
@@ -371,6 +373,16 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     glyph.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightSemibold];
     [face addSubview:glyph];
     self.glyph = glyph;
+    UILabel *countdown = [[UILabel alloc] initWithFrame:CGRectInset(bounds, 11, 11)];
+    countdown.font = [UIFont monospacedDigitSystemFontOfSize:19 weight:UIFontWeightBold];
+    countdown.textColor = UIColor.whiteColor;
+    countdown.textAlignment = NSTextAlignmentCenter;
+    countdown.adjustsFontSizeToFitWidth = YES;
+    countdown.minimumScaleFactor = 0.5;
+    countdown.baselineAdjustment = UIBaselineAdjustmentAlignCenters;
+    countdown.alpha = 0;
+    [face addSubview:countdown];
+    self.countdown = countdown;
     UIImageView *tab = [[UIImageView alloc] initWithFrame:bounds];
     tab.contentMode = UIViewContentModeCenter;
     tab.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightBold];
@@ -414,6 +426,16 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     [button addTarget:self action:@selector(tapped) forControlEvents:UIControlEventTouchUpInside];
     [glass.contentView addSubview:button];
     self.button = button;
+    // Recording the real route shows on the rim, over whatever the button shows. On the side facing
+    // the screen's middle, it also stays in sight while the button is tucked away or faded.
+    UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(0, 0, kLSOpenerRecordDot, kLSOpenerRecordDot)];
+    dot.backgroundColor = UIColor.systemRedColor;
+    dot.layer.cornerRadius = kLSOpenerRecordDot / 2;
+    dot.layer.borderWidth = 2;
+    dot.userInteractionEnabled = NO;
+    dot.hidden = YES;
+    [container addSubview:dot];
+    self.recordDot = dot;
 
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(panned:)];
     [container addGestureRecognizer:pan];
@@ -429,6 +451,8 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     [self applyChromeValues];
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(sessionChanged:) name:LSSessionDidChangeNotification object:nil];
+    [center addObserver:self selector:@selector(recorderChanged) name:LSRecorderDidChangeNotification object:nil];
+    [self recorderChanged];
     for (NSNotificationName name in @[UIAccessibilityReduceTransparencyStatusDidChangeNotification, UIAccessibilityDarkerSystemColorsStatusDidChangeNotification,
                                       UIAccessibilityVoiceOverStatusDidChangeNotification, UIAccessibilityReduceMotionStatusDidChangeNotification,
                                       UIAccessibilityShouldDifferentiateWithoutColorDidChangeNotification]) {
@@ -442,13 +466,26 @@ static NSString *LSOpenerStatus(BOOL spoken) {
 
 // MARK: Session state
 
+// Once a second while recording; only starting and stopping change anything here.
+- (void)recorderChanged {
+    BOOL recording = LSRecorder.shared.state == LSRecorderStateRecording;
+    UIView *dot = self.recordDot;
+    if (dot.hidden == !recording) return;
+    dot.hidden = !recording;
+    if (!recording || ![self isOnScreen] || !LSMapAnimationsEnabled()) return;
+    dot.transform = CGAffineTransformMakeScale(0.2, 0.2);
+    LSAnimateBouncy(^{ dot.transform = CGAffineTransformIdentity; }, nil);
+}
 - (void)sessionChanged:(NSNotification *)note {
     (void)note;
     LSSessionMode mode = LSSessionController.shared.snapshot.mode;
     if (!self.hasShownMode || mode != self.shownMode || LSSessionController.shared.snapshot.steered != self.shownByHand) { [self updateForSessionAnimated:YES]; return; }
     // A turn-off that changed nothing must not leave its spoken hint for a later one.
     self.offFromQuickAction = NO;
+    double wait = LSOpenerWait();
+    if (isfinite(wait) != self.shownWaiting) { [self updateForSessionAnimated:YES]; return; }
     if (mode != LSSessionModeMoving || ![self isOnScreen]) return;
+    if (self.shownWaiting) { [self countDown:wait]; return; }
     // Route ticks arrive at up to 10 Hz: the arrow turns at most 4 times a second and the
     // ring moves once a second, gliding linearly in between.
     CFTimeInterval now = CACurrentMediaTime();
@@ -461,6 +498,18 @@ static NSString *LSOpenerStatus(BOOL spoken) {
         [self setRingProgress:LSOpenerRouteProgress() duration:1];
     }
 }
+// The number steps once a second and the ring glides along with it.
+- (void)countDown:(double)wait {
+    long seconds = MAX(1, (long)ceil(wait));
+    if (seconds == self.shownCountdown) return;
+    // The next wait began right after this one, or this one was made longer.
+    if (wait > self.waitTotal) self.waitTotal = wait;
+    self.shownCountdown = seconds;
+    self.countdown.text = seconds < 60 ? [NSString stringWithFormat:@"%ld", seconds] : LSCountdownText(seconds);
+    [self setRingProgress:self.waitTotal > 0 ? (seconds - 1) / self.waitTotal : 0 duration:1];
+}
+// The state's colour, on the disc and on the tucked tab.
+- (LSSessionMode)colourMode { return self.shownWaiting ? LSSessionModePaused : self.shownMode; }
 - (CLLocationDirection)shownHeading {
     LSSessionSnapshot *snapshot = LSSessionController.shared.snapshot;
     return snapshot.steered ? snapshot.location.course : LSRouteSimulator.shared.currentHeading;
@@ -478,14 +527,19 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     self.shownByHand = byHand;
     self.shownMode = mode;
     self.hasShownMode = YES;
+    double wait = LSOpenerWait();
+    BOOL waits = isfinite(wait);
+    self.shownWaiting = waits;
     animated = animated && [self isOnScreen];
     BOOL off = mode == LSSessionModeOff, route = !byHand && (mode == LSSessionModeMoving || mode == LSSessionModePaused);
     BOOL arrived = changed && !wasByHand && previous == LSSessionModeMoving && mode == LSSessionModeStatic && LSOpenerRouteComplete();
     // Set before the tab is restyled below, so its progress stays up through the peek.
     if (arrived && animated && self.tucked) self.arrivalPeek = YES;
     UIImage *image = [UIImage systemImageNamed:LSOpenerSymbol(mode)];
-    UIColor *disc = LSOpenerDiscColor(mode);
+    UIColor *disc = LSOpenerDiscColor([self colourMode]);
     void (^colours)(void) = ^{
+        self.glyph.alpha = waits ? 0 : 1;
+        self.countdown.alpha = waits ? 1 : 0;
         self.disc.backgroundColor = disc;
         self.disc.alpha = off ? 0 : 1;
         self.glyph.tintColor = off ? LSSessionColor(LSSessionModeStatic) : UIColor.whiteColor;
@@ -512,7 +566,14 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     self.button.accessibilityTraits = mode == LSSessionModeMoving ? UIAccessibilityTraitButton | UIAccessibilityTraitUpdatesFrequently : UIAccessibilityTraitButton;
     if (route) {
         [self setRingHidden:NO];
-        [self setRingProgress:LSOpenerRouteProgress() duration:animated ? 0.3 : 0];
+        if (waits) {
+            self.waitTotal = MAX(1, wait);
+            self.shownCountdown = -1;
+            [self setRingProgress:1 duration:0];
+            [self countDown:wait];
+        } else {
+            [self setRingProgress:LSOpenerRouteProgress() duration:animated ? 0.3 : 0];
+        }
         self.lastRingUpdate = CACurrentMediaTime();
         if (mode == LSSessionModeMoving) [self turnGlyphToHeading:LSRouteSimulator.shared.currentHeading animated:NO];
     } else if (arrived && animated && !self.progressLayer.hidden) {
@@ -627,7 +688,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
 }
 - (void)updateHalo {
     CALayer *halo = self.halo;
-    BOOL wanted = self.shownMode == LSSessionModeMoving && ![self ghosted] && !self.tucked && LSMapAnimationsEnabled() && [self isOnScreen];
+    BOOL wanted = self.shownMode == LSSessionModeMoving && !self.shownWaiting && ![self ghosted] && !self.tucked && LSMapAnimationsEnabled() && [self isOnScreen];
     if (!wanted) {
         [halo removeAnimationForKey:@"breathe"];
         return;
@@ -649,7 +710,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
 - (void)updateTab {
     LSSessionMode mode = self.shownMode;
     // A chevron says "pull me out"; with Differentiate Without Color it shows the state glyph instead.
-    NSString *name = LSDifferentiateWithoutColor() ? LSOpenerSymbol(mode) : (self.right ? @"chevron.compact.left" : @"chevron.compact.right");
+    NSString *name = LSDifferentiateWithoutColor() ? (self.shownWaiting ? @"hourglass" : LSOpenerSymbol(mode)) : (self.right ? @"chevron.compact.left" : @"chevron.compact.right");
     self.tabGlyph.image = [UIImage systemImageNamed:name] ?: [UIImage systemImageNamed:self.right ? @"chevron.left" : @"chevron.right"];
     // Top to bottom along whichever half of the rim stays on screen.
     CGFloat c = kLSOpenerSize / 2, spread = 80 * M_PI / 180;
@@ -664,9 +725,11 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     BOOL contrast = LSIncreaseContrast();
     self.tabTrackLayer.strokeColor = [(contrast ? UIColor.labelColor : [UIColor.labelColor colorWithAlphaComponent:0.15]) resolvedColorWithTraitCollection:traits].CGColor;
     self.tabTrackLayer.lineWidth = contrast ? 1.5 : 3;
-    UIColor *fill = self.arrivalPeek ? LSSuccessColor() : LSSessionColor(mode);
+    UIColor *fill = self.arrivalPeek ? LSSuccessColor() : LSSessionColor([self colourMode]);
     self.tabProgressLayer.strokeColor = [fill resolvedColorWithTraitCollection:traits].CGColor;
     [CATransaction commit];
+    CGFloat rim = c * M_SQRT1_2;
+    self.recordDot.center = CGPointMake(self.right ? c - rim : c + rim, c - rim);
 }
 
 // MARK: Chrome (glass, ghost, lift, tuck)
@@ -685,6 +748,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     self.trackLayer.strokeColor = [UIColor colorWithWhite:1 alpha:contrast ? 0.5 : 0.3].CGColor;
+    self.recordDot.layer.borderColor = [base resolvedColorWithTraitCollection:self.traitCollection].CGColor;
     self.halo.backgroundColor = [LSOpenerDiscColor(LSSessionModeMoving) resolvedColorWithTraitCollection:self.traitCollection].CGColor;
     [CATransaction commit];
     [self applyChromeValues];
@@ -704,6 +768,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     // Under Reduce Motion a held opener dips instead of growing.
     if (self.lifted && !motion) alpha = 0.7;
     self.content.alpha = self.leaving ? 0 : alpha;
+    self.recordDot.alpha = self.leaving ? 0 : 1;
     CGFloat scale = 1;
     // Leaving, it swells a touch as it fades, as if lifting into the rising sheet.
     if (self.leaving) scale = motion ? 1.08 : 1;
@@ -728,7 +793,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     LSSessionMode mode = self.shownMode;
     // Over the coloured disc the preview is white; on its own the tab carries the state colour.
     self.tabGlyph.tintColor = preview && mode != LSSessionModeOff ? UIColor.whiteColor
-        : (mode == LSSessionModeOff ? UIColor.secondaryLabelColor : LSSessionColor(mode));
+        : (mode == LSSessionModeOff ? UIColor.secondaryLabelColor : LSSessionColor([self colourMode]));
     BOOL route = !self.shownByHand && (mode == LSSessionModeMoving || mode == LSSessionModePaused);
     self.tabProgress.alpha = self.tucked && (route || self.arrivalPeek) ? 1 : 0;
     CGFloat offset = (kLSOpenerSize - kLSOpenerTabWidth) / 2;
@@ -877,11 +942,21 @@ static NSString *LSOpenerStatus(BOOL spoken) {
 }
 - (void)menuWillShow {
     self.menuOpen = YES;
+    [self nameSpot];
     [self dismissHint];
     [self.dimTimer invalidate];
     self.dimTimer = nil;
     self.dimmed = NO;
     [self animateChrome];
+}
+// The menu tells the spot's street; asked for only here, as the menu opens.
+- (void)nameSpot {
+    CLLocationCoordinate2D spot = LSOpenerSpot();
+    LSSessionMode mode = LSSessionController.shared.snapshot.mode;
+    BOOL shown = mode == LSSessionModeStatic || (mode == LSSessionModeOff && PersistenceManager.shared.hasStoredCoordinate);
+    if (!shown || !CLLocationCoordinate2DIsValid(spot) || LSKnownPlaceName(spot)) return;
+    __weak typeof(self) weakSelf = self;
+    [LSPlaceNames.shared lookUp:spot completion:^(BOOL found) { if (found) [weakSelf refreshVisibleMenu]; }];
 }
 - (void)menuDidEnd {
     self.menuOpen = NO;
@@ -1309,7 +1384,7 @@ static UIBezierPath *LSHintBubblePath(CGRect body, CGFloat r, BOOL tailOnRight, 
         }
         if (mode == LSSessionModeOff && PersistenceManager.shared.hasStoredCoordinate) {
             UIAction *apply = [UIAction actionWithTitle:@"Apply last location" image:[UIImage systemImageNamed:@"clock.arrow.circlepath"] identifier:nil handler:^(__unused UIAction *action) { [weakSelf applyLastLocation]; }];
-            apply.subtitle = LSCoordinateText(PersistenceManager.shared.spoofCoordinate);
+            apply.subtitle = LSKnownPlaceName(PersistenceManager.shared.spoofCoordinate) ?: LSCoordinateText(PersistenceManager.shared.spoofCoordinate);
             [first addObject:apply];
         }
         [first addObject:open];

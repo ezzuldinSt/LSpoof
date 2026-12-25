@@ -1,4 +1,5 @@
 #import "LSRoute.h"
+#import "LSPlaceNames.h"
 #import "RouteGeometry.h"
 
 static const double kLSEarthRadius = 6371008.8;
@@ -156,6 +157,10 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
 @property (nonatomic, readwrite, nullable) NSData *manoeuvres;
 @property (nonatomic, readwrite, nullable) NSDate *trafficDate;
 @end
+
+static NSString *LSNameFromPlaces(NSArray<LSRouteWaypoint *> *waypoints) {
+    return [NSString stringWithFormat:@"%@ to %@", waypoints.firstObject.name, waypoints.lastObject.name];
+}
 
 @implementation LSRoute
 
@@ -335,7 +340,7 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     route.waypoints = waypoints;
     route.transportType = transportType;
     route.expectedTravelTime = eta;
-    route.name = [NSString stringWithFormat:@"%@ to %@", waypoints.firstObject.name, waypoints.lastObject.name];
+    route.name = LSNameFromPlaces(waypoints);
     NSMutableArray<LSRouteLeg *> *legs = [NSMutableArray arrayWithCapacity:paths.count];
     double start = 0.0;
     for (NSUInteger legIndex = 0; legIndex < paths.count; legIndex++) {
@@ -496,6 +501,29 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
         LSRouteWaypoint *old = self.waypoints[index];
         [waypoints addObject:[LSRouteWaypoint waypointWithName:old.name coordinate:old.coordinate wait:waits[index].doubleValue visit:old.visit]];
     }
+    route.waypoints = waypoints;
+    return route;
+}
+
+- (NSString *)title {
+    NSString *name = self.name.length ? self.name : @"Route";
+    NSArray<LSRouteWaypoint *> *places = self.waypoints;
+    if (places.count < 2 || ![name isEqualToString:LSNameFromPlaces(places)]) return name;
+    BOOL from = !LSIsPlaceholderName(places.firstObject.name), to = !LSIsPlaceholderName(places.lastObject.name);
+    if (from && to) return name;
+    if (to) return [NSString stringWithFormat:@"To %@", places.lastObject.name];
+    return from ? [NSString stringWithFormat:@"From %@", places.firstObject.name] : @"Route";
+}
+
+- (instancetype)routeWithPlaceNames:(NSArray<NSString *> *)names {
+    if (names.count != self.waypoints.count) return nil;
+    LSRoute *route = [self sharedCopy];
+    NSMutableArray<LSRouteWaypoint *> *waypoints = [NSMutableArray arrayWithCapacity:names.count];
+    for (NSUInteger index = 0; index < names.count; index++) {
+        LSRouteWaypoint *old = self.waypoints[index];
+        [waypoints addObject:[LSRouteWaypoint waypointWithName:names[index] coordinate:old.coordinate wait:old.wait visit:old.visit]];
+    }
+    if ([self.name isEqualToString:LSNameFromPlaces(self.waypoints)]) route.name = LSNameFromPlaces(waypoints);
     route.waypoints = waypoints;
     return route;
 }

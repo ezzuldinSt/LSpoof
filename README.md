@@ -137,16 +137,17 @@ On Windows, run `Get-FileHash LocationSpoofer.dylib` in PowerShell and compare t
 
 **Open the picker** by tapping the floating **Location** button. If you've hidden the button, hold **three fingers** on the screen for a moment instead.
 
-The picker has three tabs: **Location** for one spot, **Route** for a trip, and **Saved** for the places and routes you keep. The header always shows what the app sees right now: **Off**, **Holding location**, **Moving** or **Paused**.
+The picker has three tabs: **Location** for one spot, **Route** for a trip, and **Saved** for the places and routes you keep. The header always shows what the app sees right now: **Off**, **Holding location**, **Moving** or **Paused**, and while a route waits, what for and how much longer: **Red light 0:29**.
 
 <details>
 <summary><b>Everything the floating button can do</b></summary>
 
 <br>
 
-- **It shows the state at a glance:** plain glass when off, and a coloured disc with its own symbol while holding, moving or paused. While a route plays, a ring around it fills up with progress.
+- **It shows the state at a glance:** plain glass when off, and a coloured disc with its own symbol while holding, moving or paused. While a route plays, a ring around it fills up with progress. At a red light, a stop or a gate it turns orange and counts down to when the route moves on.
+- **A red dot on its edge** means your real route is being recorded.
 - **Move it anywhere.** Drag it, or throw it: it lands on the side you threw it toward and remembers its spot. After a few seconds without use it fades back so it stays out of the way.
-- **Tuck it away.** Push or flick it into the left or right edge and it becomes a small tab, which still shows route progress. Tap the tab to bring it back.
+- **Tuck it away.** Push or flick it into the left or right edge and it becomes a small tab, which still shows route progress, and the red dot. Tap the tab to bring it back.
 - **Touch and hold it** for quick actions without opening the picker:
   - the live status;
   - **Slower · Pause · Faster** while a route plays (the menu stays open, so you can tap several times);
@@ -168,7 +169,7 @@ The picker has three tabs: **Location** for one spot, **Route** for a trip, and 
 
 1. **Find the spot.** Search, tap a category such as **Coffee** or **Hotels**, tap the map to drop a pin, or use **Coordinates**, **Link** or **My location**.
 2. **Check it.** The card shows the place name and its coordinates. Drag the pin to fine-tune it.
-3. **Tap Apply location.** The header changes to **Holding location** and the app sees you there. Close the picker and carry on.
+3. **Tap Apply location.** The header changes to **Holding location** and the app sees you there. The same button now reads **Back to** and the app's name: tap it and carry on.
 
 **Turn off** at the bottom always stops spoofing, and the app gets its real location again.
 
@@ -178,12 +179,12 @@ The picker has three tabs: **Location** for one spot, **Route** for a trip, and 
 <br>
 
 - **The map fills the picker**, with the header, the place card and the buttons floating over it on glass (Liquid Glass on iOS 26, a blur before that).
-- **The header shows what is applied now**, separately from the spot you're looking at. Touch and hold it to copy the coordinates being held.
-- **Search suggests places as you type**, with the matching text in bold and the distance and direction from the centre of the map. Before you type, it offers categories: Coffee, Restaurants, Hotels, Parks and more.
+- **The header shows what is applied now**, separately from the spot you're looking at. Touch and hold it to copy the coordinates being held. A playing route adds the time left and a thin progress bar there; on the Route tab the card has them.
+- **Search suggests places as you type**, with the matching text in bold and the distance and direction: from the applied location while the map shows it, as on the Saved tab, otherwise from the centre of the map. The list says which. Before you type, it offers categories: Coffee, Restaurants, Hotels, Parks and more.
   - **My real location** finds where the phone really is, using the access the app already has, and **Applied location** is the spot the app sees now. Both work for a location, From, To and stops, and say why when there is nothing to use.
   - Pasted coordinates or a map link turn into a **Use …** row.
   - When nothing is found, **Search a wider area** tries again over a bigger region.
-- **Pins:** tap the map to drop one (double-tap still zooms), and drag a pin to move it. A dropped pin gets the street name when one is found.
+- **Pins:** tap the map to drop one (double-tap still zooms), and drag a pin to move it. A dropped pin gets the name of its street, and so do From, To and stops you tap on the map and a spot where a route was stopped. Where Apple Maps knows none, the coordinates stand there.
 - **Apply location** (or **Replace location** while something is applied) stops any route that is moving or paused and holds the new spot.
 - **Remember last selection** in Settings keeps the last spot ready to preview and apply again. Turning that setting off forgets it.
 - **Offline**, coordinates and saved places still work. Map errors offer **Retry**, and search errors explain how to try again or enter coordinates instead.
@@ -261,7 +262,7 @@ Turning on the limits or the lights also turns on **Smooth** motion, so the loca
 
 <br>
 
-- **The planner folds into one line.** **Edit route** opens it again and **Done** folds it.
+- **The planner folds into one line.** **Edit route** opens it again and **Done** folds it. Until then, taps on the map and its pins change nothing, so a stray tap can't replace the route.
 - **On the map,** a new route draws itself in, the part already travelled turns grey, and passed stops become checkmarks. The applied position has its own marker.
 - **Live changes:** **Slower** and **Faster** change the speed without restarting. On a leg with its own speed they step that leg's speed, and the card says **on this leg**. Changes to motion, waits or speed apply to the route that is playing. Removing a stop can be undone.
 - **The numbers agree:** the time left, **Finish in** and exported files all time each leg at its own speed, the same way playback does. The countdown keeps going while the route waits at a stop.

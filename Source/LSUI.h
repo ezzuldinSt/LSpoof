@@ -204,6 +204,12 @@ FOUNDATION_EXPORT void LSHapticPinDrop(void);
 // The confirmation when a spot or route goes live.
 FOUNDATION_EXPORT void LSHapticApplied(void);
 
+// "8 min", "1 hr, 20 min", "45 sec": time left, rounded up so that a countdown never reads 0 while
+// something still moves; in full words when spoken. "—" when it is not known.
+FOUNDATION_EXPORT NSString *LSTimeLeftText(double seconds, BOOL spoken);
+// "0:29", "1:20:05": a wait that counts down.
+FOUNDATION_EXPORT NSString *LSCountdownText(double seconds);
+
 // Status capsule for the applied session: a symbol (or dot), the title and a soft tint.
 // Session titles from LSSessionTitle get their LSSessionSymbol automatically. The text uses
 // the label colour; the colour tints the symbol and background. Cheap to call at 4 Hz.
@@ -215,6 +221,9 @@ FOUNDATION_EXPORT void LSHapticApplied(void);
 @property (nonatomic) BOOL pulsesContinuously;
 - (void)setTitle:(NSString *)title color:(UIColor *)color active:(BOOL)active;
 - (void)setTitle:(NSString *)title symbol:(nullable NSString *)symbol color:(UIColor *)color active:(BOOL)active;
+// A wait beside the title, such as "0:29", or nil. It may change every second: only a new title
+// fades in and bumps the chip.
+@property (nonatomic, copy, nullable) NSString *countdown;
 // Title, symbol, colour and live pulse for an LSSessionMode value.
 - (void)setSessionMode:(NSInteger)mode;
 @end

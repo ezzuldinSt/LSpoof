@@ -2,15 +2,6 @@
 #import "LSRoads.h"
 #import "PersistenceManager.h"
 
-NSString *LSVisitSymbol(int kind) {
-    switch (kind) {
-        case LSVisitGarage: return @"parkingsign.circle.fill";
-        case LSVisitDriveThru: return @"takeoutbag.and.cup.and.straw.fill";
-        case LSVisitGate: return @"hand.raised.fill";
-        default: return @"building.2";
-    }
-}
-
 static NSString *LSTurnName(BOOL clockwise) { return clockwise ? @"Clockwise" : @"Counterclockwise"; }
 
 @implementation MapPickerViewController (LSPlacesUI)

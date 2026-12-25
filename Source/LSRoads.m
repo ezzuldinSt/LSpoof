@@ -53,6 +53,41 @@ NSString *LSVisitWait(LSRouteSimulator *engine) {
     return visit.kind == LSVisitGarage ? [NSString stringWithFormat:@"Parked on floor %d", visit.floors] : nil;
 }
 
+NSString *LSVisitSymbol(int kind) {
+    switch (kind) {
+        case LSVisitGarage: return @"parkingsign.circle.fill";
+        case LSVisitDriveThru: return @"takeoutbag.and.cup.and.straw.fill";
+        case LSVisitGate: return @"hand.raised.fill";
+        default: return @"building.2";
+    }
+}
+
+NSString *LSPlaybackState(LSRouteSimulator *engine, NSString *__autoreleasing *symbol, BOOL *heldUp, double *remaining) {
+    BOOL paused = engine.isPaused, waiting = !paused && engine.isWaitingAtStop, halted = !paused && engine.isHeldUp, lost = !paused && engine.signalLost;
+    NSString *title = @"Moving", *image = @"location.north.line.fill";
+    if (paused) {
+        title = @"Paused";
+        image = @"pause.circle.fill";
+    } else if (halted) {
+        title = LSHaltName(engine.heldUpBy);
+        BOOL off = LSVisitState(engine) != nil; // At the speaker or the window.
+        image = engine.heldUpBy == LSMotionHaltGate ? @"hand.raised.fill" : (off ? LSVisitSymbol(engine.visitKind) : @"exclamationmark.octagon.fill");
+    } else if (lost) {
+        title = @"In a tunnel";
+        image = @"antenna.radiowaves.left.and.right.slash";
+    } else if (waiting) {
+        title = LSVisitWait(engine) ?: [NSString stringWithFormat:@"Waiting at stop %lu", (unsigned long)MAX((NSUInteger)1, engine.plannedStopsReached)];
+        image = @"hourglass";
+    } else if (LSVisitState(engine)) {
+        title = LSVisitState(engine);
+        image = LSVisitSymbol(engine.visitKind);
+    }
+    if (symbol) *symbol = image;
+    if (heldUp) *heldUp = paused || waiting || halted || lost;
+    if (remaining) *remaining = halted ? engine.heldUpRemaining : (waiting && !lost ? engine.waitRemaining : NAN);
+    return title;
+}
+
 NSString *LSOverLimit(double factor, BOOL spoken) {
     long percent = lround((factor - 1) * 100);
     if (!percent) return nil;

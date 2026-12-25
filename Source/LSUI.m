@@ -1644,27 +1644,42 @@ NSString *LSRelativeDate(NSDate *date) {
     return [formatter localizedStringForDate:date relativeToDate:NSDate.date];
 }
 
-NSString *LSResumeSummary(LSResumeOffer *offer, BOOL spoken) {
-    // Made once: the floating button's menu builds this each time it opens.
+NSString *LSTimeLeftText(double seconds, BOOL spoken) {
+    if (!isfinite(seconds)) return @"—";
+    // Made once: playback asks four times a second.
     static NSDateComponentsFormatter *shortTime, *spokenTime;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         shortTime = [[NSDateComponentsFormatter alloc] init];
         spokenTime = [[NSDateComponentsFormatter alloc] init];
-        for (NSDateComponentsFormatter *formatter in @[shortTime, spokenTime]) {
-            formatter.allowedUnits = NSCalendarUnitHour | NSCalendarUnitMinute;
-            formatter.maximumUnitCount = 2;
-        }
-        shortTime.unitsStyle = NSDateComponentsFormatterUnitsStyleAbbreviated;
+        // Never the "8m" of the shortest style: beside a distance that reads as eight meters.
+        shortTime.unitsStyle = NSDateComponentsFormatterUnitsStyleShort;
         spokenTime.unitsStyle = NSDateComponentsFormatterUnitsStyleFull;
     });
+    NSDateComponentsFormatter *formatter = spoken ? spokenTime : shortTime;
+    seconds = MAX(0, seconds);
+    if (seconds < 60) {
+        formatter.allowedUnits = NSCalendarUnitSecond;
+        return [formatter stringFromTimeInterval:ceil(seconds)] ?: @"—";
+    }
+    formatter.allowedUnits = NSCalendarUnitHour | NSCalendarUnitMinute;
+    // A split second over the minute, as a computed trip time often is, does not make it another one.
+    return [formatter stringFromTimeInterval:ceil(seconds / 60 - 0.01) * 60] ?: @"—";
+}
+
+NSString *LSCountdownText(double seconds) {
+    long total = isfinite(seconds) ? (long)ceil(MAX(0, seconds)) : 0;
+    return total >= 3600 ? [NSString stringWithFormat:@"%ld:%02ld:%02ld", total / 3600, total / 60 % 60, total % 60]
+                         : [NSString stringWithFormat:@"%ld:%02ld", total / 60, total % 60];
+}
+
+NSString *LSResumeSummary(LSResumeOffer *offer, BOOL spoken) {
     if (!offer) return @"";
     NSString *along = LSDistanceText(offer.covered, spoken);
     NSTimeInterval seconds = offer.remainingTime;
     NSString *left;
     if (isfinite(seconds) && seconds > 0) {
-        NSString *time = seconds < 60 ? (spoken ? @"under a minute" : @"under 1 min") : [spoken ? spokenTime : shortTime stringFromTimeInterval:seconds];
-        left = [NSString stringWithFormat:@"%@ left", time];
+        left = [NSString stringWithFormat:@"%@ left", LSTimeLeftText(seconds, spoken)];
     } else {
         left = [NSString stringWithFormat:@"%@ to go", LSDistanceText(offer.remainingDistance, spoken)];
     }
@@ -1825,6 +1840,7 @@ UIView *LSTipView(NSString *symbol, NSString *title, NSString *message, dispatch
 @property (nonatomic, strong) UILabel *label;
 @property (nonatomic, strong) UIImageView *lsSymbolView;
 @property (nonatomic, strong, nullable) UIColor *lsColor;
+@property (nonatomic, strong) UILabel *lsCountdownLabel;
 @property (nonatomic, copy, nullable) NSString *lsSymbol;
 @property (nonatomic) BOOL lsActive;
 @property (nonatomic) BOOL lsPulsing;
@@ -1862,9 +1878,16 @@ static NSString *LSSymbolForSessionTitle(NSString *title) {
         // The priorities stay at their defaults: a chip that refuses to stretch pulled the whole
         // route column down to its own width while it was alone in its row. Rows that hold a chip
         // give the other view lower priorities instead.
+        // Digits of one width, so the chip keeps its size while it counts.
+        _lsCountdownLabel = LSLabel(@"", UIFontTextStyleFootnote);
+        _lsCountdownLabel.font = LSNumberFont(UIFontTextStyleFootnote, UIFontWeightSemibold, 22);
+        _lsCountdownLabel.numberOfLines = 1;
+        _lsCountdownLabel.hidden = YES;
+        [_lsCountdownLabel setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+        [_lsCountdownLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
         [self ls_updateSymbolSize];
         LSInstallLargeContentViewer(self);
-        UIStackView *row = LSRow(@[_dot, _lsSymbolView, _label], 5);
+        UIStackView *row = LSRow(@[_dot, _lsSymbolView, _label, _lsCountdownLabel], 5);
         [self addSubview:row];
         // Width below required: the stack view collapses the dot to zero while a symbol shows.
         NSLayoutConstraint *dotWidth = [_dot.widthAnchor constraintEqualToConstant:8];
@@ -1905,6 +1928,12 @@ static NSString *LSSymbolForSessionTitle(NSString *title) {
     BOOL high = traits.accessibilityContrast == UIAccessibilityContrastHigh && self.lsColor;
     self.layer.borderWidth = high ? 1 : 0;
     self.layer.borderColor = high ? [[self.lsColor resolvedColorWithTraitCollection:traits] colorWithAlphaComponent:0.7].CGColor : nil;
+}
+- (NSString *)countdown { return self.lsCountdownLabel.hidden ? nil : self.lsCountdownLabel.text; }
+- (void)setCountdown:(NSString *)countdown {
+    BOOL hidden = !countdown.length;
+    if (!hidden && ![self.lsCountdownLabel.text isEqualToString:countdown]) self.lsCountdownLabel.text = countdown;
+    if (self.lsCountdownLabel.hidden != hidden) self.lsCountdownLabel.hidden = hidden;
 }
 - (void)setTitle:(NSString *)title color:(UIColor *)color active:(BOOL)active {
     [self setTitle:title symbol:LSSymbolForSessionTitle(title) color:color active:active];

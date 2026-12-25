@@ -87,6 +87,8 @@ FOUNDATION_EXPORT MKDirectionsTransportType LSTransportTypeForArchivePath(NSStri
 @property (nonatomic, readonly, copy) NSString *name;
 @property (nonatomic, readonly) NSTimeInterval expectedTravelTime;
 @property (nonatomic, readonly, nullable) NSDate *recordedStartDate;
+// The name to show: without "Map point" for a place whose street is not known.
+@property (nonatomic, readonly) NSString *title;
 // Read from a GPX, TCX or FIT file rather than built from directions.
 @property (nonatomic, readonly) BOOL fromTrack;
 @property (nonatomic, readonly) MKPolyline *polyline;
@@ -133,6 +135,9 @@ FOUNDATION_EXPORT MKDirectionsTransportType LSTransportTypeForArchivePath(NSStri
 - (nullable instancetype)routeWithLegSpeeds:(NSArray<NSNumber *> *)speeds;
 // The same path with other waits: one per waypoint, seconds or NAN (see LSRouteWaypoint.wait).
 - (nullable instancetype)routeWithWaits:(NSArray<NSNumber *> *)waits;
+// The same path with other names for its places, one per waypoint. "A to B" as the route's own name
+// changes with them; a name it was given stays.
+- (nullable instancetype)routeWithPlaceNames:(NSArray<NSString *> *)names;
 // The points of a leg (CLLocationCoordinate2D), nil for a track. Only its streets, without what is
 // driven at the places it joins.
 - (nullable NSData *)coordinatesForLegAtIndex:(NSUInteger)index;
