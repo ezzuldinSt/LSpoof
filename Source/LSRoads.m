@@ -14,10 +14,9 @@ NSString *const LSRoadsReplacementKey = @"replacement";
 
 static NSString *const kLSMatchServer = @"valhalla1.openstreetmap.de";
 static NSString *const kLSNodeServer = @"overpass-api.de";
-// How the servers' operators can tell this client's requests apart. Before publishing a build,
-// announce the app in Valhalla's GitHub Discussions, as its public server asks, and put the
-// name agreed on there here.
-static NSString *const kLSClientName = @"route-player";
+// How the servers' operators can tell this client's requests apart. Valhalla's public server asks
+// for the app to be announced in its GitHub Discussions, under this name.
+static NSString *const kLSClientName = @"LSpoof";
 // The public servers ask for no more than one request a second.
 static const NSTimeInterval kLSRequestSpacing = 1.2;
 // While stops are still being moved around, only the last version is looked up.

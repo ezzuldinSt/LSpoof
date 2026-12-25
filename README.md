@@ -592,7 +592,7 @@ Some apps also estimate your location on their servers from your IP address or n
 
 <br>
 
-It has no server of its own and no analytics. Search, street names, directions and traffic come from Apple Maps, and a shortened map link is opened to see where it points. With **Real roads** on, the line of a driving route goes to two OpenStreetMap servers, and the coordinates of a garage or drive-thru to one of them for the outline of its building. LSpoof asks you before the first time, for each of the two. Saved places, routes and recordings stay on your device unless you share them.
+It has no server of its own and no analytics. Search, street names, directions and traffic come from Apple Maps, and a shortened map link is opened to see where it points. With **Real roads** on, the line of a driving route goes to two OpenStreetMap servers, and the coordinates of a garage or drive-thru to one of them for the outline of its building. LSpoof asks you before the first time, for each of the two, and those requests carry its name, so the servers' operators know what they come from. Saved places, routes and recordings stay on your device unless you share them.
 
 </details>
 
