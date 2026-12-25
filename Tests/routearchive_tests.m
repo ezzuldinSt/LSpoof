@@ -412,6 +412,28 @@ static void TestRoad(void) {
     CHECK(back && !back.road && !back.trafficDate, "without its path the road data goes too");
 }
 
+static void TestVisits(void) {
+    double points[] = {42.0, -71.0, 42.001, -71.0, 42.0012, -71.0002, 42.003, -71.0};
+    LSRouteArchive *route = [[LSRouteArchive alloc] init];
+    route.name = @"To the garage";
+    LSPlaceVisit *garage = [LSPlaceVisit visitWithKind:LSVisitGarage floors:5 clockwise:YES];
+    route.places = [NSArray arrayWithObjects:[LSArchivedPlace placeWithName:@"Home" latitude:42 longitude:-71],
+                    [LSArchivedPlace placeWithName:@"Garage" latitude:42.003 longitude:-71 wait:NAN visit:garage], nil];
+    route.coordinates = [NSData dataWithBytes:points length:sizeof points];
+    LSManoeuvre part = {1, LSVisitGarage, 111, 140, 120, 139, 0, 12, NAN, NAN};
+    route.manoeuvres = LSManoeuvreList([NSData dataWithBytes:&part length:sizeof part]);
+    NSData *json = [NSJSONSerialization dataWithJSONObject:[route dictionaryRepresentation] options:0 error:NULL];
+    NSMutableDictionary *stored = [NSJSONSerialization JSONObjectWithData:json options:NSJSONReadingMutableContainers error:NULL];
+    LSRouteArchive *back = [LSRouteArchive archiveFromDictionary:stored error:NULL];
+    LSPlaceVisit *visit = [[back.places objectAtIndex:1] visit];
+    CHECK(visit.kind == LSVisitGarage && visit.floors == 5 && visit.isClockwise && ![[back.places objectAtIndex:0] visit], "the kind of place is kept");
+    CHECK(back.manoeuvres.count == 1 && [[[back.manoeuvres objectAtIndex:0] objectAtIndex:3] doubleValue] == 140 && [[back copy] manoeuvres].count == 1, "and what is driven there");
+    [[stored objectForKey:@"geometry"] setObject:@"?" forKey:@"manoeuvres"];
+    [[[stored objectForKey:@"places"] objectAtIndex:1] setObject:@{ @"kind": @"heliport" } forKey:@"visit"];
+    back = [LSRouteArchive archiveFromDictionary:stored error:NULL];
+    CHECK(back.pointCount == 4 && !back.manoeuvres && ![[back.places objectAtIndex:1] visit], "what is damaged or not known yet is left out, the route is not");
+}
+
 int main(void) {
     @autoreleasepool {
         TestRoundTrip();
@@ -421,6 +443,7 @@ int main(void) {
         TestDamage();
         TestLegs();
         TestRoad();
+        TestVisits();
         TestPlacesAndNames();
         TestCheckpoint();
         TestStore();

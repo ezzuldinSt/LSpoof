@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import "LSPlaceVisit.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -9,13 +10,15 @@ NS_ASSUME_NONNULL_BEGIN
 // Version 1:
 //   { "v": 1, "id": UUID, "name": text, "created": unix seconds, "path": "walking" | "driving" | "direct",
 //     "track": true (a recorded GPX, TCX or FIT track; optional),
-//     "places": [ { "name", "lat", "lon", "wait" (seconds, optional) } ],   From, up to 10 stops, To
+//     "places": [ { "name", "lat", "lon", "wait" (seconds, optional),       From, up to 10 stops, To
+//         "visit": what kind of place it is (optional, see LSPlaceVisit) } ],
 //     "geometry": {                                      optional for planned routes
 //         "coords": base64 of little-endian float64 latitude, longitude pairs,
 //         "times": base64 of little-endian float64 seconds from the start (optional),
 //         "stops": [ [meters along, seconds] ],          -1 seconds: a planned stop
 //         "eta": seconds, "start": unix seconds (optional),
 //         "road": limits, lights and tunnels along the path (optional, see LSRoadData),
+//         "manoeuvres": the parts driven at garages and drive-thrus (optional, see LSManoeuvreList),
 //         "trafficAt": unix seconds the legs' traffic was asked for (optional) },
 //     "legs": [ { "path", "speedKmh" (optional), "end" (optional), "eta", "traffic" (optional) } ],
 //         optional, one per pair of places: how each leg is travelled. "end" is meters along the
@@ -35,15 +38,19 @@ FOUNDATION_EXPORT const NSUInteger LSRouteArchiveMaximumStops;
     double _latitude;
     double _longitude;
     double _wait;
+    LSPlaceVisit *_visit;
 }
 // nil for an unusable coordinate. A missing or empty name becomes "Map point".
 + (nullable instancetype)placeWithName:(nullable NSString *)name latitude:(double)latitude longitude:(double)longitude;
 // wait: seconds to stay at a stop, 0 to 3600, or NAN to wait as long as the route's stops do.
 + (nullable instancetype)placeWithName:(nullable NSString *)name latitude:(double)latitude longitude:(double)longitude wait:(double)wait;
++ (nullable instancetype)placeWithName:(nullable NSString *)name latitude:(double)latitude longitude:(double)longitude wait:(double)wait visit:(nullable LSPlaceVisit *)visit;
 - (NSString *)name;
 - (double)latitude;
 - (double)longitude;
 - (double)wait;
+// nil for an ordinary place.
+- (nullable LSPlaceVisit *)visit;
 @end
 
 // One leg (From to the first stop, stop to stop, the last stop to To): its own path type and,
@@ -122,6 +129,7 @@ FOUNDATION_EXPORT const NSUInteger LSRouteArchiveMaximumStops;
     LSRoutePlayback *_playback;
     NSArray<LSArchivedLeg *> *_legs;
     NSDictionary *_road;
+    NSArray *_manoeuvres;
     NSDate *_trafficDate;
     double _cachedDistance;
 }
@@ -145,6 +153,8 @@ FOUNDATION_EXPORT const NSUInteger LSRouteArchiveMaximumStops;
 @property (nonatomic, copy) NSArray<LSArchivedLeg *> *legs;
 // LSRoadData's own dictionary, for the stored path. Kept as it is.
 @property (nonatomic, copy, nullable) NSDictionary *road;
+// The parts of the stored path driven at a garage or drive-thru, as LSManoeuvreList writes them.
+@property (nonatomic, copy, nullable) NSArray *manoeuvres;
 @property (nonatomic, strong, nullable) NSDate *trafficDate;
 
 // A new route with a fresh identifier and today's date.

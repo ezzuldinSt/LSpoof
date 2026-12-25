@@ -81,6 +81,9 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
     return [self placeWithName:name latitude:latitude longitude:longitude wait:NAN];
 }
 + (instancetype)placeWithName:(NSString *)name latitude:(double)latitude longitude:(double)longitude wait:(double)wait {
+    return [self placeWithName:name latitude:latitude longitude:longitude wait:wait visit:nil];
+}
++ (instancetype)placeWithName:(NSString *)name latitude:(double)latitude longitude:(double)longitude wait:(double)wait visit:(LSPlaceVisit *)visit {
     if (!LSArchiveCoordinateUsable(latitude, longitude)) return nil;
     LSArchivedPlace *place = [[self alloc] init];
     NSString *trimmed = [name isKindOfClass:NSString.class] ? [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"";
@@ -89,18 +92,21 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
     place->_latitude = latitude;
     place->_longitude = longitude;
     place->_wait = isfinite(wait) && wait >= 0 && wait <= 3600 ? wait : NAN;
+    place->_visit = visit;
     return place;
 }
 - (NSString *)name { return _name; }
 - (double)latitude { return _latitude; }
 - (double)longitude { return _longitude; }
 - (double)wait { return _wait; }
+- (LSPlaceVisit *)visit { return _visit; }
 - (NSDictionary *)dictionaryRepresentation {
     NSMutableDictionary *dictionary = [NSMutableDictionary dictionary];
     [dictionary setObject:_name forKey:@"name"];
     [dictionary setObject:@(_latitude) forKey:@"lat"];
     [dictionary setObject:@(_longitude) forKey:@"lon"];
     if (isfinite(_wait)) [dictionary setObject:@(_wait) forKey:@"wait"];
+    if (_visit) [dictionary setObject:[_visit dictionaryRepresentation] forKey:@"visit"];
     return dictionary;
 }
 + (instancetype)placeFromDictionary:(id)dictionary {
@@ -109,7 +115,7 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
     if (!lat || !lon) return nil;
     id wait = LSArchiveNumber(dictionary, @"wait");
     return [self placeWithName:[dictionary objectForKey:@"name"] latitude:[lat doubleValue] longitude:[lon doubleValue]
-                          wait:wait ? [wait doubleValue] : NAN];
+                          wait:wait ? [wait doubleValue] : NAN visit:[LSPlaceVisit visitFromDictionary:[dictionary objectForKey:@"visit"]]];
 }
 @end
 
@@ -198,8 +204,8 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
     NSMutableDictionary *dictionary = [@{ @"speedKmh": @(_speedKmh), @"recordedPace": @(_recordedPace), @"paceMultiplier": @(_paceMultiplier),
                                           @"smooth": @(_smooth), @"acceleration": @(_acceleration), @"stopDwell": @(_stopDwell) } mutableCopy];
     if (_variation) [dictionary setObject:@(_variation) forKey:@"variation"];
-    // Which lights are red depends on it as well.
-    if ((_variation || _stopsAtLights) && _variationSeed) [dictionary setObject:@(_variationSeed) forKey:@"seed"];
+    // Which lights are red depends on it as well, and how long a drive-thru takes.
+    if (_variationSeed) [dictionary setObject:@(_variationSeed) forKey:@"seed"];
     if (_choosesRoads || _followsLimits || _stopsAtLights || _losesSignal || _followsTraffic) {
         [dictionary setObject:[NSNumber numberWithBool:_followsLimits] forKey:@"limits"];
         [dictionary setObject:[NSNumber numberWithBool:_stopsAtLights] forKey:@"lights"];
@@ -255,7 +261,7 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
 @implementation LSRouteArchive
 @synthesize identifier = _identifier, name = _name, createdAt = _createdAt, places = _places, path = _path, fromTrack = _fromTrack,
     coordinates = _coordinates, times = _times, stops = _stops, expectedTravelTime = _expectedTravelTime,
-    recordedStartDate = _recordedStartDate, playback = _playback, legs = _legs, road = _road, trafficDate = _trafficDate;
+    recordedStartDate = _recordedStartDate, playback = _playback, legs = _legs, road = _road, manoeuvres = _manoeuvres, trafficDate = _trafficDate;
 
 - (instancetype)init {
     self = [super init];
@@ -288,6 +294,7 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
     copy.playback = _playback;
     copy.legs = _legs;
     copy.road = _road;
+    copy.manoeuvres = _manoeuvres;
     copy.trafficDate = _trafficDate;
     copy->_cachedDistance = _cachedDistance;
     return copy;
@@ -348,6 +355,7 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
         [geometry setObject:@(isfinite(_expectedTravelTime) ? _expectedTravelTime : 0) forKey:@"eta"];
         if (_recordedStartDate) [geometry setObject:@(_recordedStartDate.timeIntervalSince1970) forKey:@"start"];
         if (_road) [geometry setObject:_road forKey:@"road"];
+        if (_manoeuvres.count) [geometry setObject:_manoeuvres forKey:@"manoeuvres"];
         if (_trafficDate) [geometry setObject:@(_trafficDate.timeIntervalSince1970) forKey:@"trafficAt"];
         [dictionary setObject:geometry forKey:@"geometry"];
     }
@@ -400,6 +408,9 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
     id road = [geometry objectForKey:@"road"], traffic = LSArchiveNumber(geometry, @"trafficAt");
     // Its entries are checked where they are used (LSRoadData).
     if ([road isKindOfClass:NSDictionary.class]) self.road = road;
+    // Read here, so a damaged list never reaches a file again.
+    NSData *manoeuvres = LSManoeuvresFromList([geometry objectForKey:@"manoeuvres"], self.distance);
+    if (manoeuvres) self.manoeuvres = LSManoeuvreList(manoeuvres);
     if (traffic) self.trafficDate = [NSDate dateWithTimeIntervalSince1970:[traffic doubleValue]];
     return YES;
 }
@@ -444,6 +455,7 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
         archive.stops = @[];
         archive.recordedStartDate = nil;
         archive.road = nil;
+        archive.manoeuvres = nil;
         archive.trafficDate = nil;
         if (archive.fromTrack) { if (error) *error = @"The recorded track in the route is damaged."; return nil; }
     }

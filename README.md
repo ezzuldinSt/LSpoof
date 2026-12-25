@@ -22,7 +22,7 @@ Hold one spot, play a route on foot, by bike or by car, and keep the places you 
 <br>
 
 > [!TIP]
-> **New in 1.6:** **Jog** and **Run**, a **speed that varies** like a person's, **direct paths you can draw on the map** (indoors too), a **wait of its own for each stop** such as a gate, **miles and mph**, and one-tap **My real location** and **Applied location** when you choose a place. **Real roads** drive at the speed limits, stop at red lights and stop signs, lose the signal in tunnels and follow the current traffic, and **Record** keeps the route you really took.
+> **New in 1.6:** **Jog** and **Run**, a **speed that varies** like a person's, **direct paths you can draw on the map** (indoors too), a **wait of its own for each stop** such as a gate, **miles and mph**, and one-tap **My real location** and **Applied location** when you choose a place. **Real roads** drive at the speed limits, stop at red lights and stop signs, lose the signal in tunnels and follow the current traffic, and **Record** keeps the route you really took. A stop can be a **parking garage** to drive up in, a **drive-thru** or a **gate**, and a **joystick** on the screen, or a real **game controller**, moves the location by hand.
 
 ## ✨ What it does
 
@@ -37,7 +37,7 @@ Search, tap the map, type coordinates or paste a map link. The app sees you ther
 <td width="33%" valign="top">
 
 ### 🗺️ Routes with stops
-Up to 10 stops. Walk, run, bike or drive, follow the streets or draw your own path, and give each leg its own way.
+Up to 10 stops. Walk, run, bike or drive, follow the streets or draw your own path, drive up in a parking garage, and give each leg its own way.
 
 </td>
 <td width="33%" valign="top">
@@ -82,8 +82,8 @@ If the app closes mid-route, **Resume route** carries on from the last checkpoin
 </td>
 <td valign="top">
 
-### 🌫️ Natural wander
-A held spot can drift a little, at a varying pace, like a real GPS fix.
+### 🕹️ Joystick and controller
+Push a stick on the screen, or a real game controller, to walk or drive the location anywhere. A held spot can also wander a little by itself, like a real GPS fix.
 
 </td>
 </tr>
@@ -153,6 +153,7 @@ The picker has three tabs: **Location** for one spot, **Route** for a trip, and 
   - **Stop and hold here**;
   - **Resume route** after a route stopped part-way, with where it carries on from and the time left;
   - **Apply last location** when off;
+  - **Joystick**, to move the location by hand (see [Move it by hand](#move-it-by-hand));
   - **Start recording** and **Stop recording** (see [Record where you go](#record-where-you-go));
   - **Open LSpoof**, **Tuck into edge**, and **Turn off** when on.
 - **VoiceOver** offers the same actions, plus moving the button, as custom actions.
@@ -220,6 +221,12 @@ While it plays, the top of the Route tab shows the **time left**, your speed, th
 - **Speed variation**, in the motion menu, lets the speed drift around the one you set, from **1** (up to 3 % either way) to **5** (up to 22 %), or **Off**. It changes gradually along the way, and differently each time you start a route. The first time you pick Jog or Run it turns on at **2**. A recorded pace is never varied.
 - **Wait at each stop:** pause at every stop for 15 seconds to 5 minutes, or a custom time.
 - **Wait here**, in a stop's menu, gives that stop a wait of its own, longer, shorter or none. **1 min** is meant for a gate or barrier: add a stop where it stands. You can change it while the route plays, even while it's waiting there.
+- **Type of place**, in a stop's menu and behind the building button next to To, says what is there:
+  - **Parking garage:** pick a floor from 1 to 10. The location drives into the garage, goes once around for each floor at no more than 12 km/h (7 mph), and parks. The altitude rises 3 m per floor and the position gets less exact, as between concrete walls. When the next leg uses the same path, it drives down again first; on foot it leaves by the stairs.
+  - **Drive-thru:** goes around the building at no more than 8 km/h (5 mph), stops for 1 to 2 minutes at the speaker and again at the window, then drives on. **Wait here** sets another time for both stops.
+  - **Gate** (stops only): waits a minute, or as long as **Wait here** says.
+  - **Goes around** picks counterclockwise or clockwise.
+  - The path around it has a usual size. **Use the real building** asks OpenStreetMap for the building's outline and, where it's mapped, the drive-thru's lane. It sends the coordinates of that place, and asks you before the first time. **Stop asking OpenStreetMap**, in the same menu, takes that back.
 - **Finish in** works out the speed for you:
   - **Match Apple Maps** uses Apple's arrival estimate (not with direct paths, which Apple Maps knows no time for);
   - **As recorded** keeps a track's own timing;
@@ -240,12 +247,12 @@ While it plays, the top of the Route tab shows the **time left**, your speed, th
 
 - **Speed limits:** **Drive** goes as fast as each street allows instead of 50 km/h. Where no limit is known, it goes at the street's usual speed. **Over or under the limit** sets how far to stray from it, and **Slower** and **Faster** do the same in steps of 10 % while the route plays, for that route only. Tap **Drive** to go back to the limit itself. Any other speed, for the route or for one leg, stays as you set it.
 - **Lights and stop signs:** nearly half of the lights are red, for 4 to 45 seconds. Which ones changes each time you start the route. Stop signs take a moment, and gates and barriers 30 to 75 seconds.
-- **No signal in tunnels:** the app gets no new position from the entrance to the exit, then catches up at once. If it asks for its location inside, it gets the last one from before the tunnel, with the time that one had. Exported files have the same gap.
+- **No signal in tunnels:** the app gets no new position from the entrance to the exit, then catches up at once. If it asks for its location inside, it gets the last one from before the tunnel, with the time that one had. Some apps then estimate the way by themselves, as on a real drive: in Google Maps the dot goes on through the tunnel. Exported files have the same gap.
 - **Current traffic:** each driving leg at the Drive speed takes as long as Apple Maps says it takes right now. A long drive asks again every 15 minutes.
 
 Turning on the limits or the lights also turns on **Smooth** motion, so the location brakes and speeds up like a car, and the first time the limits come on, the speed varies a little (**2**).
 
-**Where it comes from.** Limits, lights, signs, gates and tunnels are OpenStreetMap's, so they are as complete as its map of the area: the line under the menu says how much is known for your route. LSpoof asks before it uses them for the first time, because the line of your driving route, with its start and end, goes to two public servers, `valhalla1.openstreetmap.de` and `overpass-api.de`. They're only asked while one of the first three is on. What was found is saved with the route, so a saved route plays the same offline. Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+**Where it comes from.** Limits, lights, signs, gates and tunnels are OpenStreetMap's, so they are as complete as its map of the area: the line under the menu says how much is known for your route. LSpoof asks before it uses them for the first time, because the line of your driving route, with its start and end, goes to two public servers, `valhalla1.openstreetmap.de` and `overpass-api.de`. They're only asked while one of the first three is on, or for the building at a stop marked as a garage or drive-thru. What was found is saved with the route, so a saved route plays the same offline. Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 
 </details>
 
@@ -281,6 +288,29 @@ If the app quits or is closed part-way through a route:
 - **Resume route** continues from that point with the same speed, motion and waits, each leg's own path and speed, each stop's own wait, and the rest of any wait at a stop. **Replay route** starts over from From.
 
 **Stop and hold here** leaves the same offer. A route that has arrived offers nothing to resume, and applying another location or **Turn off** clears the saved route. If the saved route can't be read, LSpoof keeps the held location and quietly drops the route.
+
+</details>
+
+### Move it by hand
+
+The **joystick** moves the applied location wherever you push it. Up is north, and the further you push, the faster it goes.
+
+1. **Touch and hold the floating button and choose Joystick**, or tap **Joystick** at the bottom of the picker while a spot is held.
+2. **Push the stick.** Let go and the location stops and stays there. The lock keeps it going without your finger.
+3. **Tap the speed** for Walk, Jog, Run, Bike or Drive, or go **Slower** or **Faster** step by step. **✕** closes the joystick, and the location stays where it is.
+
+<details>
+<summary><b>All the details</b></summary>
+
+<br>
+
+- It starts where the location is held. With nothing applied it starts at your real location. A playing route stops where it is, and **Resume route** can carry on with it later.
+- Drag the joystick by its edges to move it. It comes back where you left it.
+- **Speed variation**, in the motion menu of the Route tab, applies here too.
+- **A game controller** connected to the phone works while the joystick is open: the left stick or the D-pad moves, **L1** and **R1** change the speed, and **A** keeps going in the direction you hold, or stops. In a game that uses the controller itself, both react to it.
+- With VoiceOver, the joystick's actions go in each of the eight directions, and stop.
+- It stops while the picker is open, and when you leave the app. With the lock and **Keep routes moving in the background** on, it keeps going for as long as iOS keeps the app running.
+- Starting a route or turning LSpoof off closes it.
 
 </details>
 
@@ -502,7 +532,7 @@ LSpoof is always in one of four states:
 | `CLLocationManager.location` | The synchronous getter returns the simulated location. |
 | `MKUserLocation.location` | MapKit's user location returns the simulated location. |
 
-- **Speed and course:** simulated locations carry valid speed and course accuracies. While moving, they report the route's speed and direction of travel. While holding, the speed is 0 and the course is the one set in Settings. While paused, the speed is 0 and the course is marked invalid, as on a phone standing still.
+- **Speed and course:** simulated locations carry valid speed and course accuracies. While moving, along a route or by hand, they report the speed and direction of travel. While holding, the speed is 0 and the course is the one set in Settings. While paused, the speed is 0 and the course is marked invalid, as on a phone standing still.
 - **When LSpoof is off,** every hook passes the original values and calls straight through.
 - **In a tunnel** (with **No signal in tunnels** on), updates are held back until the exit. The getters return the last location from before it, with its original time, and a new `requestLocation` or `startUpdatingLocation` is answered with it once.
 - **Permissions stay real.** Authorization status and Location Services availability always come from iOS: an app without location access gets iOS's own answer to every request.
@@ -561,7 +591,7 @@ Some apps also estimate your location on their servers from your IP address or n
 
 <br>
 
-It has no server of its own and no analytics. Search, street names, directions and traffic come from Apple Maps, and a shortened map link is opened to see where it points. With **Real roads** on, the line of a driving route goes to two OpenStreetMap servers, after asking you once. Saved places, routes and recordings stay on your device unless you share them.
+It has no server of its own and no analytics. Search, street names, directions and traffic come from Apple Maps, and a shortened map link is opened to see where it points. With **Real roads** on, the line of a driving route goes to two OpenStreetMap servers, and the coordinates of a garage or drive-thru to one of them for the outline of its building. LSpoof asks you before the first time, for each of the two. Saved places, routes and recordings stay on your device unless you share them.
 
 </details>
 

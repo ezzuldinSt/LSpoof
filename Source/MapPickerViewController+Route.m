@@ -842,6 +842,12 @@ static void LSSetEndpointText(UIButton *button, NSString *text, BOOL placeholder
     };
     button.configuration = config;
 }
+static void LSSetEndpointCaption(UIButton *button, NSString *caption) {
+    UIButtonConfiguration *config = button.configuration;
+    if ([config.title isEqualToString:caption]) return;
+    config.title = caption;
+    button.configuration = config;
+}
 static UIButton *LSAddStopButton(void) {
     UIButtonConfiguration *config = UIButtonConfiguration.plainButtonConfiguration;
     config.title = @"Add stop";
@@ -1020,6 +1026,8 @@ static void LSSetLegText(UIButton *button, NSString *text, BOOL own) {
 @property (nonatomic, weak, nullable) MKPointAnnotation *drawnEnd;
 @property (nonatomic) CLLocationCoordinate2D drawnFromAt, drawnToAt;
 @property (nonatomic) double wait;                           // Seconds at this stop; NAN: like the others.
+@property (nonatomic, copy, nullable) LSPlaceVisit *visit;   // What kind of place it is (#34),
+@property (nonatomic) CLLocationCoordinate2D visitAt;        // and where the pin was then.
 @end
 @implementation LSLegChoice
 - (instancetype)init {
@@ -1189,7 +1197,7 @@ static NSURL *LSExportRoute(LSRoute *route, LSPlaybackOptions *options, NSString
     [LSRouteSimulator enumerateSamplesForRoute:route options:options interval:interval block:^(NSTimeInterval time, CLLocationCoordinate2D coordinate, double speed, double distance, __unused CLLocationDirection heading) {
         // A real recorder has a gap here too.
         if ([LSRouteSimulator signalLostAt:distance onRoute:route options:options]) return;
-        LSTrackPoint point = { begin + time, coordinate.latitude, coordinate.longitude, altitude, distance, speed };
+        LSTrackPoint point = { begin + time, coordinate.latitude, coordinate.longitude, altitude + [LSRouteSimulator heightAt:distance onRoute:route], distance, speed };
         [points appendBytes:&point length:sizeof point];
     }];
     NSUInteger count = points.length / sizeof(LSTrackPoint);
@@ -1285,13 +1293,16 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     self.addStopButton.accessibilityHint = @"Adds a place to pass through between From and To. Up to 10 stops.";
     [self.addStopButton addTarget:self action:@selector(addStopTapped) forControlEvents:UIControlEventTouchUpInside];
     // With stops, a leg row under From and under each stop sets how that leg is travelled.
-    self.routeFromRow = LSPlannerRow(self.routeFromRail, self.fromButton, nil, YES);
+    self.fromVisitButton = LSRowIconButton(@"building.2", @"Type of place for From");
+    self.toVisitButton = LSRowIconButton(@"building.2", @"Type of place for To");
+    self.routeFromRow = LSPlannerRow(self.routeFromRail, self.fromButton, self.fromVisitButton, YES);
     self.routeFirstLegStack = LSStack(@[], 0);
     self.routeFailedLeg = -1;
     self.routeLegCache = [NSMutableDictionary dictionary];
     UIStackView *list = LSStack(@[self.routeFromRow, self.routeFirstLegStack, self.stopsStack,
                                   LSPlannerRow(self.routeAddRail, self.addStopButton, nil, YES),
-                                  LSPlannerRow(self.routeToRail, self.toButton, nil, NO)], 0);
+                                  LSPlannerRow(self.routeToRail, self.toButton, self.toVisitButton, NO)], 0);
+    [self buildVisitButtons];
     self.swapButton = LSIconButton(@"arrow.up.arrow.down", @"Reverse the route");
     self.swapButton.accessibilityHint = @"Swaps From and To and runs the stops backwards.";
     [self.swapButton addTarget:self action:@selector(swapEndpoints) forControlEvents:UIControlEventTouchUpInside];
@@ -1524,8 +1535,11 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         stop.coordinate = waypoints[index].coordinate;
         stop.subtitle = waypoints[index].name;
         LSLegChoiceOf(stop).wait = waypoints[index].wait;
+        [self storeVisit:waypoints[index].visit ofPlace:stop];
         [self.routeStops addObject:stop];
     }
+    [self storeVisit:first.visit ofPlace:self.startPin];
+    [self storeVisit:last.visit ofPlace:self.endPin];
     [self renumberStops];
     LSPlaybackOptions *options = LSRouteSimulator.shared.options;
     self.draftSpeedKmh = options.speedKmh;
@@ -1951,12 +1965,40 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 
 - (NSArray<LSRouteWaypoint *> *)draftWaypoints {
     if (!self.startPin || !self.endPin) return @[];
-    NSMutableArray *waypoints = [NSMutableArray arrayWithObject:[LSRouteWaypoint waypointWithName:self.startPin.subtitle coordinate:self.startPin.coordinate]];
+    NSMutableArray *waypoints = [NSMutableArray arrayWithObject:[LSRouteWaypoint waypointWithName:self.startPin.subtitle coordinate:self.startPin.coordinate
+                                                                                                     wait:NAN visit:LSLegChoiceOf(self.startPin).visit]];
     for (LSStopAnnotation *stop in self.routeStops) {
-        [waypoints addObject:[LSRouteWaypoint waypointWithName:stop.subtitle coordinate:stop.coordinate wait:LSLegChoiceOf(stop).wait]];
+        [waypoints addObject:[LSRouteWaypoint waypointWithName:stop.subtitle coordinate:stop.coordinate wait:LSLegChoiceOf(stop).wait visit:LSLegChoiceOf(stop).visit]];
     }
-    [waypoints addObject:[LSRouteWaypoint waypointWithName:self.endPin.subtitle coordinate:self.endPin.coordinate]];
+    [waypoints addObject:[LSRouteWaypoint waypointWithName:self.endPin.subtitle coordinate:self.endPin.coordinate wait:NAN visit:LSLegChoiceOf(self.endPin).visit]];
     return waypoints;
+}
+
+- (nullable LSPlaceVisit *)visitOfPlace:(MKPointAnnotation *)place { return place ? LSLegChoiceOf(place).visit : nil; }
+- (void)storeVisit:(nullable LSPlaceVisit *)visit ofPlace:(MKPointAnnotation *)place {
+    if (!place) return;
+    LSLegChoice *choice = LSLegChoiceOf(place);
+    choice.visit = visit;
+    choice.visitAt = place.coordinate;
+}
+- (double)waitOfPlace:(MKPointAnnotation *)place { return place ? LSLegChoiceOf(place).wait : NAN; }
+
+// A pin set down again nearby is still the same garage; elsewhere it is another place. A dragged
+// pin is there already, so this goes by where it was when the visit was set.
+- (void)place:(MKPointAnnotation *)place movesTo:(CLLocationCoordinate2D)coordinate {
+    LSLegChoice *choice = LSLegChoiceOf(place);
+    if (!choice.visit) return;
+    double meters = LSMetersApart(choice.visitAt, coordinate);
+    if (meters > 150) choice.visit = nil;
+    else if (meters > 1) choice.visit = [choice.visit visitWithShapeOf:nil];
+    choice.visitAt = coordinate;
+}
+
+- (void)rebuildAfterVisitChange {
+    [self invalidateRouteDraft];
+    [self rebuildStopRows];
+    [self updateRouteUI];
+    if (self.startPin && self.endPin) [self fetchRoute];
 }
 
 - (void)renumberStops {
@@ -1989,12 +2031,17 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         NSString *place = stop.subtitle.length ? stop.subtitle : LSCoordinateText(stop.coordinate);
         // A wait of its own shows beside the stop's number.
         double own = LSLegChoiceOf(stop).wait;
-        NSString *wait = !isfinite(own) ? @"" : (own > 0 ? [NSString stringWithFormat:@"waits %@", LSWaitText(own)] : @"no wait");
-        UIButton *button = LSEndpointButton([NSString stringWithFormat:@"Stop %lu%@%@", (unsigned long)index + 1, wait.length ? @" · " : @"", wait]);
+        int visit = [self visitOfPlace:stop].kind;
+        NSMutableArray<NSString *> *traits = [NSMutableArray array];
+        NSString *kind = [self visitCaptionOfPlace:stop];
+        if (kind) [traits addObject:kind];
+        if (visit == LSVisitGate && !isfinite(own)) own = kLSGateWait;
+        if (isfinite(own)) [traits addObject:own > 0 ? [NSString stringWithFormat:visit == LSVisitDriveThru ? @"waits 2 × %@" : @"waits %@", LSWaitText(own)] : @"no wait"];
+        UIButton *button = LSEndpointButton([[@[[NSString stringWithFormat:@"Stop %lu", (unsigned long)index + 1]] arrayByAddingObjectsFromArray:traits] componentsJoinedByString:@" · "]);
         LSSetEndpointText(button, place, NO);
         button.accessibilityLabel = [NSString stringWithFormat:@"Stop %lu: %@", (unsigned long)index + 1, place];
-        button.accessibilityValue = wait.length ? wait : nil;
-        button.accessibilityHint = @"Opens options to change, move or remove this stop, or to wait here.";
+        button.accessibilityValue = traits.count ? [traits componentsJoinedByString:@", "] : nil;
+        button.accessibilityHint = @"Opens options to change, move or remove this stop, to say what kind of place it is, or to wait here.";
         button.showsMenuAsPrimaryAction = YES;
         button.menu = [self menuForStopAtIndex:index];
         button.accessibilityCustomActions = [self accessibilityActionsForStopAtIndex:index];
@@ -2089,6 +2136,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     UIDeferredMenuElement *waits = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
         completion([weakSelf waitMenuForStop:place].children ?: @[]);
     }];
+    [items addObject:[self visitMenuForPlace:place]];
     [items addObject:[UIMenu menuWithTitle:@"Wait here" image:[UIImage systemImageNamed:@"hourglass"] identifier:nil options:UIMenuOptionsSingleSelection children:@[waits]]];
     if (self.endPin) {
         // The leg that leaves this stop: its path and speed, read when the submenu opens.
@@ -2132,9 +2180,11 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 - (void)moveStop:(LSStopAnnotation *)stop to:(CLLocationCoordinate2D)coordinate name:(NSString *)name {
     if (!CLLocationCoordinate2DIsValid(coordinate) || ![self.routeStops containsObject:stop]) return;
     [self keepDrawing];
+    [self place:stop movesTo:coordinate];
     stop.coordinate = coordinate;
     stop.subtitle = name.length ? name : @"Map point";
     [self stopsChanged];
+    [self lookUpVisitOfPlace:stop];
 }
 
 - (BOOL)moveStopAtIndex:(NSUInteger)index offset:(NSInteger)offset {
@@ -2314,19 +2364,23 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     self.selectionRevision++;
     if (endpoint == LSEndpointFrom) {
         if (!self.startPin) self.startPin = [[LSStartAnnotation alloc] init];
+        else [self place:self.startPin movesTo:coordinate];
         self.startPin.coordinate = coordinate;
         self.startPin.title = @"From";
         self.startPin.subtitle = name;
         if (![self.mapView.annotations containsObject:self.startPin]) [self.mapView addAnnotation:self.startPin];
     } else {
         if (!self.endPin) self.endPin = [[LSDestinationAnnotation alloc] init];
+        else [self place:self.endPin movesTo:coordinate];
         self.endPin.coordinate = coordinate;
         self.endPin.title = @"To";
         self.endPin.subtitle = name;
         if (![self.mapView.annotations containsObject:self.endPin]) [self.mapView addAnnotation:self.endPin];
     }
     [self updateRouteUI];
-    if (build && self.startPin && self.endPin) [self fetchRoute];
+    if (!build) return;
+    if (self.startPin && self.endPin) [self fetchRoute];
+    [self lookUpVisitOfPlace:endpoint == LSEndpointFrom ? self.startPin : self.endPin];
 }
 
 // Reverses the whole trip: To becomes From and the stops run backwards.
@@ -2361,8 +2415,14 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     }
     [self renumberStops];
     [self rebuildStopRows];
+    LSPlaceVisit *fromVisit = [self visitOfPlace:self.startPin], *toVisit = [self visitOfPlace:self.endPin];
     [self assignEndpoint:LSEndpointFrom coordinate:to name:toName build:NO];
-    [self assignEndpoint:LSEndpointTo coordinate:from name:fromName build:YES];
+    [self assignEndpoint:LSEndpointTo coordinate:from name:fromName build:NO];
+    // Who drove up in a garage drives down first on the way back.
+    [self storeVisit:toVisit ofPlace:self.startPin];
+    [self storeVisit:fromVisit ofPlace:self.endPin];
+    [self updateRouteUI];
+    [self fetchRoute];
     [self animateSwap];
     LSAnnounce([NSString stringWithFormat:@"Reversed. From %@, to %@.", toName, fromName]);
 }
@@ -3095,8 +3155,10 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     double own = LSLegChoiceOf(stop).wait, common = PersistenceManager.shared.stopDwell;
     __weak typeof(self) weakSelf = self;
     NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
-    UIAction *same = [UIAction actionWithTitle:@"Like the other stops" image:nil identifier:nil handler:^(__unused UIAction *item) { [weakSelf setWait:NAN forStop:stop]; }];
-    same.subtitle = LSWaitText(common);
+    int visit = [self visitOfPlace:stop].kind;
+    BOOL usual = visit == LSVisitGate || visit == LSVisitDriveThru;
+    UIAction *same = [UIAction actionWithTitle:usual ? @"As long as usual" : @"Like the other stops" image:nil identifier:nil handler:^(__unused UIAction *item) { [weakSelf setWait:NAN forStop:stop]; }];
+    same.subtitle = visit == LSVisitDriveThru ? @"1 to 2 min at the speaker, and at the window" : LSWaitText(visit == LSVisitGate ? kLSGateWait : common);
     same.state = isfinite(own) ? UIMenuElementStateOff : UIMenuElementStateOn;
     [items addObject:same];
     BOOL matched = !isfinite(own);
@@ -3104,7 +3166,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         double seconds = value.doubleValue;
         UIAction *action = [UIAction actionWithTitle:seconds > 0 ? LSWaitText(seconds) : @"Don't wait" image:nil identifier:nil
                                              handler:^(__unused UIAction *item) { [weakSelf setWait:seconds forStop:stop]; }];
-        if (seconds == kLSGateWait) { action.subtitle = @"A gate or barrier"; action.image = [UIImage systemImageNamed:@"hand.raised"]; }
+        if (seconds == kLSGateWait && !usual) { action.subtitle = @"A gate or barrier"; action.image = [UIImage systemImageNamed:@"hand.raised"]; }
         if (isfinite(own) && fabs(own - seconds) < 0.5) { action.state = UIMenuElementStateOn; matched = YES; }
         [items addObject:action];
     }
@@ -3129,7 +3191,8 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     choice.wait = seconds;
     LSHapticSelection();
     [self applyWaitsToDraft];
-    NSString *text = !isfinite(seconds) ? @"waits like the other stops" : (seconds > 0 ? [NSString stringWithFormat:@"waits %@", LSWaitText(seconds)] : @"no longer waits");
+    int visit = [self visitOfPlace:stop].kind;
+    NSString *text = !isfinite(seconds) ? (visit == LSVisitGate || visit == LSVisitDriveThru ? @"waits as long as usual" : @"waits like the other stops") : (seconds > 0 ? [NSString stringWithFormat:@"waits %@", LSWaitText(seconds)] : @"no longer waits");
     NSString *message = [NSString stringWithFormat:@"Stop %lu %@.", (unsigned long)index + 1, text];
     if ([self isPlayingDraft]) [self setRouteFeedback:message tone:LSRouteToneInfo];
     [self rebuildStopRows];
@@ -3218,11 +3281,13 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     UIAction *match = nil;
     // Apple Maps knows no time for a direct leg.
     if (route.expectedTravelTime > 60 && !route.fromTrack && ![self directLegs].count) {
-        NSTimeInterval eta = route.expectedTravelTime;
+        // Apple's time ends at the garage; what is driven inside comes on top.
+        NSTimeInterval inside = [LSRouteSimulator visitDurationForRoute:route options:[self draftOptions]];
+        NSTimeInterval eta = route.expectedTravelTime + (isfinite(inside) ? inside : 0);
         match = [UIAction actionWithTitle:[NSString stringWithFormat:@"Match Apple Maps (%@)", LSDuration(eta)] image:[UIImage systemImageNamed:@"applelogo"] identifier:nil handler:^(__unused UIAction *action) {
             [weakSelf finishIn:eta];
         }];
-        match.subtitle = @"Apple's arrival estimate for this route";
+        match.subtitle = inside >= 30 ? @"Apple's arrival estimate, plus the garage or drive-thru" : @"Apple's arrival estimate for this route";
         [items addObject:match];
     }
     if (route.hasTiming) {
@@ -3751,7 +3816,11 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         NSString *name = button == self.fromButton ? @"From" : @"To";
         NSString *place = pin ? (pin.subtitle.length ? pin.subtitle : LSCoordinateText(pin.coordinate)) : (button == self.fromButton ? @"Choose a starting point" : @"Choose a destination");
         LSSetEndpointText(button, place, pin == nil);
-        button.accessibilityLabel = pin ? [NSString stringWithFormat:@"%@: %@", name, place] : [NSString stringWithFormat:@"%@: not set", name];
+        // Only a garage has a way out as well as a way in.
+        BOOL counts = button == self.toButton || [self visitOfPlace:pin].kind == LSVisitGarage;
+        NSString *kind = pin && counts && !self.fetchedRoute.fromTrack ? [self visitCaptionOfPlace:pin] : nil;
+        LSSetEndpointCaption(button, kind ? [NSString stringWithFormat:@"%@ · %@", name, kind] : name);
+        button.accessibilityLabel = pin ? [NSString stringWithFormat:@"%@: %@%@%@", name, place, kind ? @", " : @"", kind ?: @""] : [NSString stringWithFormat:@"%@: not set", name];
         button.accessibilityHint = @"Choose a place or enter coordinates for this endpoint.";
     }
     LSRoute *route = self.fetchedRoute;
@@ -3765,6 +3834,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     self.fromButton.accessibilityCustomActions = self.swapButton.enabled ? @[reverse] : nil;
     self.toButton.accessibilityCustomActions = self.swapButton.enabled ? @[reverse] : nil;
     [self queueEndpointHighlight];
+    [self updateVisitButtons];
 
     self.profileSegment.enabled = !fromTrack;
     [self updateDrawButton];
@@ -3886,6 +3956,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         if (motion) [parts addObject:motion];
         NSString *waits = options.recordedPace ? nil : [self waitSummaryOfRoute:route];
         if (waits) [parts addObject:waits];
+        [parts addObjectsFromArray:[self visitSummaryOfRoute:route]];
         [parts addObjectsFromArray:[self roadSummaryOfRoute:route options:options]];
         self.routeSummary.text = [parts componentsJoinedByString:@" · "];
     } else {
@@ -4170,7 +4241,13 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         NSTimeInterval timeLeft = [engine remainingTimeEstimate];
         NSString *state = paused ? @"Paused" : (waiting ? [NSString stringWithFormat:@"Waiting at stop %lu", (unsigned long)MAX((NSUInteger)1, reached)] : @"Moving");
         NSString *symbol = paused ? @"pause.circle.fill" : (waiting ? @"hourglass" : @"location.north.line.fill");
-        if (held) { state = LSHaltName(engine.heldUpBy); symbol = engine.heldUpBy == LSMotionHaltGate ? @"hand.raised.fill" : @"exclamationmark.octagon.fill"; }
+        NSString *visit = paused || waiting ? nil : LSVisitState(engine), *waitingAt = waiting ? LSVisitWait(engine) : nil;
+        if (waitingAt) state = waitingAt;
+        if (visit) { state = visit; symbol = LSVisitSymbol(engine.visitKind); }
+        if (held) {
+            state = LSHaltName(engine.heldUpBy);
+            symbol = engine.heldUpBy == LSMotionHaltGate ? @"hand.raised.fill" : (visit ? LSVisitSymbol(engine.visitKind) : @"exclamationmark.octagon.fill");
+        }
         else if (lost && !paused) { state = @"In a tunnel"; symbol = @"antenna.radiowaves.left.and.right.slash"; }
         // No pulse here: the header's status chip already pulses and the knob glides.
         [gauge.stateChip setTitle:state symbol:symbol color:paused || waiting || held || lost ? LSWarningColor() : LSSuccessColor() active:NO];
@@ -4452,8 +4529,11 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         stop.coordinate = CLLocationCoordinate2DMake(places[index].latitude, places[index].longitude);
         stop.subtitle = places[index].name;
         LSLegChoiceOf(stop).wait = places[index].wait;
+        [self storeVisit:places[index].visit ofPlace:stop];
         [self.routeStops addObject:stop];
     }
+    [self storeVisit:first.visit ofPlace:self.startPin];
+    [self storeVisit:last.visit ofPlace:self.endPin];
     [self renumberStops];
     [self.mapView addAnnotations:@[self.startPin, self.endPin]];
     [self.mapView addAnnotations:self.routeStops];
@@ -4479,6 +4559,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         // Only its places survived: look the streets up again, as for a new draft.
         [self updateRouteUI];
         [self fetchRoute];
+        for (MKPointAnnotation *place in [self.routeStops arrayByAddingObject:(id)self.endPin]) [self lookUpVisitOfPlace:place];
         LSAnnounce([NSString stringWithFormat:@"Loaded %@. Building the route.", archive.name]);
         return;
     }

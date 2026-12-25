@@ -24,7 +24,8 @@ typedef struct {
 } LSMotionLeg;
 
 // Something that can hold a car up on the road, but is no stop of the trip.
-typedef enum { LSMotionHaltLight = 0, LSMotionHaltStopSign = 1, LSMotionHaltGate = 2 } LSMotionHaltKind;
+// The last two belong to a drive-thru, where every car stops.
+typedef enum { LSMotionHaltLight = 0, LSMotionHaltStopSign = 1, LSMotionHaltGate = 2, LSMotionHaltSpeaker = 3, LSMotionHaltWindow = 4 } LSMotionHaltKind;
 
 typedef struct {
     const double *cumulative;     // Meters from the start, increasing; cumulative[0] == 0.
@@ -45,6 +46,10 @@ typedef struct {
     const double *haltDistance;   // Lights, stop signs and gates: meters along the path, not decreasing.
     const double *haltWait;       // Seconds to wait at each; 0 drives through, as at a green light.
     size_t haltCount;
+    const double *slowStart;      // Parts crept through, such as the ramps of a garage, in order and
+    const double *slowEnd;        // without overlaps: meters along the path.
+    const double *slowSpeed;      // The most to go there, m/s, whatever the leg's speed.
+    size_t slowCount;
 } LSMotionRoute;
 
 typedef struct {
@@ -120,8 +125,8 @@ void LSMotionFillLegs(LSMotionLeg *legs, size_t count, const double *ends, const
 // Index of the leg at a distance along the path (the next leg from its first meter on).
 size_t LSMotionLegAt(const LSMotionRoute *route, double covered);
 // The seconds each light, sign and gate holds the car up on the run a seed stands for: some
-// lights are red and some green, a stop sign takes a moment, a gate has to open. The same place
-// waits the same time for the same seed.
+// lights are red and some green, a stop sign takes a moment, a gate has to open, ordering and
+// paying take a minute or two each. The same place waits the same time for the same seed.
 void LSMotionFillHalts(double *waits, size_t count, const double *distances, const int *kinds, unsigned seed);
 // Seconds from standing at `from` to reaching `to` (meters), waits on the way included and
 // their sum in *waited (may be NULL). NAN past `limit` seconds.

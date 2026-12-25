@@ -27,6 +27,10 @@ static NSString * const kKeyRoadTunnels = @"LSRoadTunnels";
 static NSString * const kKeyRoadTraffic = @"LSRoadTraffic";
 static NSString * const kKeyRoadLimitFactor = @"LSRoadLimitFactor";
 static NSString * const kKeyRoadLookupAllowed = @"LSRoadLookupAllowed";
+static NSString * const kKeyBuildingLookupAllowed = @"LSBuildingLookupAllowed";
+static NSString * const kKeyHeldHeight = @"LSHeldHeight";
+static NSString * const kKeyStickSpeed = @"LSStickSpeed";
+static NSString * const kKeyHeldAccuracy = @"LSHeldAccuracy";
 static NSString * const kKeyActiveRadius = @"LSActiveRadius";
 static NSString * const kKeyRouteCheckpoint = @"LSRouteCheckpoint";
 static NSString * const kRecentLatitudeKey = @"LSRecentLat";
@@ -67,7 +71,7 @@ static const NSUInteger kLSMaxRecentLocations = 5;
 
 @dynamic simulationWasActive, altitude, heading, fluctuationEnabled, fluctuationRadius, keepLastSpoof, showRealLocation, showFloatingButton,
     smoothMotion, accelerationProfile, stopDwell, continueInBackground, activeRadiusOverride,
-    speedVariation, unitPreference, roadLimits, roadLights, roadTunnels, roadTraffic, roadLimitFactor, roadLookupAllowed;
+    speedVariation, unitPreference, roadLimits, roadLights, roadTunnels, roadTraffic, roadLimitFactor, roadLookupAllowed, buildingLookupAllowed, heldHeight, heldAccuracy, stickSpeedKmh;
 
 + (instancetype)shared {
     static PersistenceManager *instance = nil;
@@ -452,6 +456,25 @@ static const NSUInteger kLSMaxRecentLocations = 5;
 }
 - (BOOL)roadLookupAllowed { return [self storedBool:kKeyRoadLookupAllowed fallback:NO]; }
 - (void)setRoadLookupAllowed:(BOOL)allowed { [self.defaults setBool:allowed forKey:kKeyRoadLookupAllowed]; }
+- (BOOL)buildingLookupAllowed { return [self storedBool:kKeyBuildingLookupAllowed fallback:NO]; }
+- (void)setBuildingLookupAllowed:(BOOL)allowed { [self.defaults setBool:allowed forKey:kKeyBuildingLookupAllowed]; }
+- (double)heldHeight { return [self storedNumber:kKeyHeldHeight fallback:0]; }
+- (void)setHeldHeight:(double)height {
+    if (isfinite(height) && fabs(height) > 0.01 && fabs(height) < 200) [self.defaults setDouble:height forKey:kKeyHeldHeight];
+    else [self.defaults removeObjectForKey:kKeyHeldHeight];
+}
+- (double)heldAccuracy { return [self storedNumber:kKeyHeldAccuracy fallback:0]; }
+- (void)setHeldAccuracy:(double)accuracy {
+    if (isfinite(accuracy) && accuracy > 0 && accuracy < 1000) [self.defaults setDouble:accuracy forKey:kKeyHeldAccuracy];
+    else [self.defaults removeObjectForKey:kKeyHeldAccuracy];
+}
+- (double)stickSpeedKmh {
+    double kmh = [self storedNumber:kKeyStickSpeed fallback:5];
+    return kmh >= 1 && kmh <= 500 ? kmh : 5;
+}
+- (void)setStickSpeedKmh:(double)kmh {
+    if (isfinite(kmh) && kmh >= 1 && kmh <= 500) [self.defaults setDouble:kmh forKey:kKeyStickSpeed];
+}
 - (BOOL)speedVariationWasChosen { return [self.defaults objectForKey:kKeySpeedVariation] != nil; }
 - (NSInteger)unitPreference {
     os_unfair_lock_lock(&_lock);

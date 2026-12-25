@@ -17,8 +17,12 @@ FOUNDATION_EXPORT NSString *const LSRoadsReplacedKey;
 FOUNDATION_EXPORT NSString *const LSRoadsReplacementKey;
 typedef LSRoute * _Nullable (^LSRoadsUpdate)(LSRoute *route);
 
-// "Red light", "Stop sign" or "Gate" for an LSMotionHaltKind.
+// "Red light", "Stop sign", "At the window" and so on for an LSMotionHaltKind.
 FOUNDATION_EXPORT NSString *LSHaltName(int kind);
+// "In the garage, floor 3" or "In the drive-thru" while the route is there; nil on the street.
+FOUNDATION_EXPORT NSString * _Nullable LSVisitState(LSRouteSimulator *engine);
+// Waiting at a stop that is a gate or a garage; nil at any other.
+FOUNDATION_EXPORT NSString * _Nullable LSVisitWait(LSRouteSimulator *engine);
 // How far a factor of the limit is over or under it: "+10 %", "10 percent over"; nil at the limit.
 FOUNDATION_EXPORT NSString * _Nullable LSOverLimit(double factor, BOOL spoken);
 // The limit where the location is, as the speed set: "Limit 50 km/h · +10 %".
@@ -46,6 +50,13 @@ FOUNDATION_EXPORT NSString *LSRoadSpeedText(LSRouteSimulator *engine, BOOL spoke
 - (void)updateTrafficForRoute:(LSRoute *)route;
 - (BOOL)isAskingTrafficForRoute:(nullable LSRoute *)route;
 - (nullable NSString *)trafficProblemForRoute:(nullable LSRoute *)route;
+// Asks OpenStreetMap for the building at a garage or drive-thru, and for the lane. Calls back with
+// the visit and what is known about the place now, or nil without an answer. Only with the user's
+// yes to this, or to the roads, whose question covers it.
+- (void)lookUpVisit:(LSPlaceVisit *)visit at:(CLLocationCoordinate2D)coordinate completion:(void (^)(LSPlaceVisit * _Nullable found))completion;
++ (BOOL)mayLookUpBuildings;
+// The server buildings are asked from.
+@property (class, nonatomic, readonly) NSString *buildingServerName;
 // The traffic was asked for so long ago that it says little about now.
 + (BOOL)trafficIsStaleForRoute:(LSRoute *)route;
 @end

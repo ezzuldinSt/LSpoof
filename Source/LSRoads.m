@@ -27,7 +27,30 @@ static const NSUInteger kLSLargestAnswer = 16 * 1024 * 1024;
 static const NSTimeInterval kLSTrafficLifetime = 15 * 60, kLSTrafficRetry = 5 * 60;
 
 NSString *LSHaltName(int kind) {
-    return kind == LSMotionHaltGate ? @"Gate" : (kind == LSMotionHaltStopSign ? @"Stop sign" : @"Red light");
+    switch (kind) {
+        case LSMotionHaltStopSign: return @"Stop sign";
+        case LSMotionHaltGate: return @"Gate";
+        case LSMotionHaltSpeaker: return @"At the speaker";
+        case LSMotionHaltWindow: return @"At the window";
+        default: return @"Red light";
+    }
+}
+
+NSString *LSVisitState(LSRouteSimulator *engine) {
+    switch (engine.visitKind) {
+        case LSVisitGarage: return [NSString stringWithFormat:@"In the garage, floor %d", engine.garageFloor];
+        case LSVisitDriveThru: return @"In the drive-thru";
+        default: return nil;
+    }
+}
+
+NSString *LSVisitWait(LSRouteSimulator *engine) {
+    NSArray<LSRouteWaypoint *> *places = engine.route.waypoints;
+    NSUInteger index = engine.plannedStopsReached;   // The first place is From.
+    if (!engine.isWaitingAtStop || !index || index >= places.count) return nil;
+    LSPlaceVisit *visit = places[index].visit;
+    if (visit.kind == LSVisitGate) return @"Waiting at the gate";
+    return visit.kind == LSVisitGarage ? [NSString stringWithFormat:@"Parked on floor %d", visit.floors] : nil;
 }
 
 NSString *LSOverLimit(double factor, BOOL spoken) {
@@ -64,6 +87,7 @@ typedef void (^LSRoadsAnswer)(id _Nullable json, NSInteger status);
 @property (nonatomic, strong, nullable) NSURLSession *session;
 @property (nonatomic, strong, nullable) NSURLSessionTask *task;
 @property (nonatomic, strong) NSCache<NSData *, LSRoadData *> *legs;   // By the leg's points.
+@property (nonatomic, strong) NSCache<NSString *, LSPlaceVisit *> *visits; // By kind and place.
 @property (nonatomic, strong, nullable) LSRoute *lookupRoute;
 @property (nonatomic) NSUInteger lookupRevision;
 @property (nonatomic, strong, nullable) LSRoute *problemRoute;
@@ -91,6 +115,8 @@ typedef void (^LSRoadsAnswer)(id _Nullable json, NSInteger status);
     return instance;
 }
 
++ (NSString *)buildingServerName { return kLSNodeServer; }
++ (BOOL)mayLookUpBuildings { return PersistenceManager.shared.roadLookupAllowed || PersistenceManager.shared.buildingLookupAllowed; }
 + (NSString *)serverNames { return [NSString stringWithFormat:@"%@ and %@", kLSMatchServer, kLSNodeServer]; }
 
 - (instancetype)init {
@@ -98,6 +124,8 @@ typedef void (^LSRoadsAnswer)(id _Nullable json, NSInteger status);
     if (self) {
         _legs = [[NSCache alloc] init];
         _legs.countLimit = 60;
+        _visits = [[NSCache alloc] init];
+        _visits.countLimit = 60;
         _triedTrafficAt = -INFINITY;
     }
     return self;
@@ -111,8 +139,11 @@ typedef void (^LSRoadsAnswer)(id _Nullable json, NSInteger status);
 + (double)drivingDistanceOfRoute:(LSRoute *)route {
     if (!route || route.fromTrack) return 0;
     double meters = 0;
-    for (LSRouteLeg *leg in route.legs) {
-        if (leg.transportType == MKDirectionsTransportTypeAutomobile) meters += leg.endDistance - leg.startDistance;
+    for (NSUInteger index = 0; index < route.legs.count; index++) {
+        if (route.legs[index].transportType != MKDirectionsTransportTypeAutomobile) continue;
+        double start = 0, end = 0;
+        [route getStreetStart:&start end:&end ofLegAtIndex:index];
+        meters += end - start;
     }
     return meters;
 }
@@ -202,7 +233,10 @@ typedef void (^LSRoadsAnswer)(id _Nullable json, NSInteger status);
         LSRouteLeg *part = route.legs[index];
         if (part.transportType != MKDirectionsTransportTypeAutomobile) continue;
         LSRoadsLeg *leg = [[LSRoadsLeg alloc] init];
-        leg.offset = part.startDistance;
+        double start = 0, end = 0;
+        // Only the streets: no map has the ramps of a garage.
+        [route getStreetStart:&start end:&end ofLegAtIndex:index];
+        leg.offset = start;
         leg.coordinates = [route coordinatesForLegAtIndex:index];
         if (!leg.coordinates) continue;
         leg.known = [self.legs objectForKey:leg.coordinates];
@@ -249,11 +283,8 @@ typedef void (^LSRoadsAnswer)(id _Nullable json, NSInteger status);
             }
             NSString *query = [piece nodeQuery];
             if (!query) { [leg.found addObject:[piece roadData]]; next(); return; }
-            NSMutableURLRequest *nodes = [self requestTo:[NSString stringWithFormat:@"https://%@/api/interpreter", kLSNodeServer] type:@"application/x-www-form-urlencoded"];
-            NSCharacterSet *plain = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"];
-            nodes.HTTPBody = [[@"data=" stringByAppendingString:[query stringByAddingPercentEncodingWithAllowedCharacters:plain] ?: @""] dataUsingEncoding:NSUTF8StringEncoding];
             // Without its answer the lights still come from the first server, just not all of them.
-            [self send:nodes retries:1 revision:revision completion:^(id answer, __unused NSInteger code) {
+            [self send:[self nodeRequest:query] retries:1 revision:revision completion:^(id answer, __unused NSInteger code) {
                 __block LSRoadData *data = nil;
                 [weakSelf work:^{
                     BOOL read = [piece readNodes:answer];
@@ -341,18 +372,58 @@ typedef void (^LSRoadsAnswer)(id _Nullable json, NSInteger status);
     return request;
 }
 
-// Answers on the main thread with the JSON, or nil when there was none to be had.
-- (void)send:(NSURLRequest *)request retries:(NSUInteger)retries revision:(NSUInteger)revision completion:(LSRoadsAnswer)completion {
-    if (!self.session) {
-        // Nothing kept on disk, no cookies, none of the host's settings.
-        NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.ephemeralSessionConfiguration;
-        configuration.HTTPShouldSetCookies = NO;
-        configuration.URLCache = nil;
-        configuration.timeoutIntervalForResource = 40;
-        self.session = [NSURLSession sessionWithConfiguration:configuration];
-    }
+- (void)prepareSession {
+    if (self.session) return;
+    // Nothing kept on disk, no cookies, none of the host's settings.
+    NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    configuration.HTTPShouldSetCookies = NO;
+    configuration.URLCache = nil;
+    configuration.timeoutIntervalForResource = 40;
+    self.session = [NSURLSession sessionWithConfiguration:configuration];
+}
+
+// Seconds until the next question may go out.
+- (NSTimeInterval)takeTurn {
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime, wait = MAX(0, self.nextRequest - now);
     self.nextRequest = now + wait + kLSRequestSpacing;
+    return wait;
+}
+
+- (NSURLRequest *)nodeRequest:(NSString *)query {
+    NSMutableURLRequest *request = [self requestTo:[NSString stringWithFormat:@"https://%@/api/interpreter", kLSNodeServer] type:@"application/x-www-form-urlencoded"];
+    NSCharacterSet *plain = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"];
+    request.HTTPBody = [[@"data=" stringByAppendingString:[query stringByAddingPercentEncodingWithAllowedCharacters:plain] ?: @""] dataUsingEncoding:NSUTF8StringEncoding];
+    return request;
+}
+
+- (void)lookUpVisit:(LSPlaceVisit *)visit at:(CLLocationCoordinate2D)coordinate completion:(void (^)(LSPlaceVisit *))completion {
+    NSString *query = [visit shapeQueryAtLatitude:coordinate.latitude longitude:coordinate.longitude];
+    if (!query || !LSRoads.mayLookUpBuildings) { dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); }); return; }
+    NSString *key = [NSString stringWithFormat:@"%d %.5f,%.5f", visit.kind, coordinate.latitude, coordinate.longitude];
+    LSPlaceVisit *known = [self.visits objectForKey:key];
+    if (known) { dispatch_async(dispatch_get_main_queue(), ^{ completion([visit visitWithShapeOf:known]); }); return; }
+    [self prepareSession];
+    NSURLRequest *request = [self nodeRequest:query];
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([self takeTurn] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        // Taken back meanwhile.
+        if (!weakSelf || !LSRoads.mayLookUpBuildings) { completion(nil); return; }
+        [[weakSelf.session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, __unused NSError *error) {
+            NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+            id json = status == 200 && data.length && data.length <= kLSLargestAnswer ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+            LSPlaceVisit *found = json ? [visit visitByReadingShape:json latitude:coordinate.latitude longitude:coordinate.longitude] : nil;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (found) [weakSelf.visits setObject:found forKey:key];
+                completion(found);
+            });
+        }] resume];
+    });
+}
+
+// Answers on the main thread with the JSON, or nil when there was none to be had.
+- (void)send:(NSURLRequest *)request retries:(NSUInteger)retries revision:(NSUInteger)revision completion:(LSRoadsAnswer)completion {
+    [self prepareSession];
+    NSTimeInterval wait = [self takeTurn];
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         typeof(self) self = weakSelf;
@@ -420,7 +491,6 @@ typedef void (^LSRoadsAnswer)(id _Nullable json, NSInteger status);
         [self deliver:^LSRoute *(LSRoute *held) { return [held routeWithTrafficTimes:result date:date]; } forRoute:route];
         return;
     }
-    LSRouteLeg *leg = route.legs[index];
     NSData *points = [route coordinatesForLegAtIndex:index];
     __weak typeof(self) weakSelf = self;
     if (!points) { [self askTraffic:index + 1 times:times found:found revision:revision]; return; }
@@ -438,7 +508,9 @@ typedef void (^LSRoadsAnswer)(id _Nullable json, NSInteger status);
         dispatch_async(dispatch_get_main_queue(), ^{
             NSTimeInterval seconds = response.expectedTravelTime;
             // A time no car could make, or for a quite different way, is worse than none.
-            double meters = leg.endDistance - leg.startDistance;
+            double from = 0, to = 0;
+            [route getStreetStart:&from end:&to ofLegAtIndex:index];
+            double meters = to - from;
             BOOL usable = response && isfinite(seconds) && seconds > 0 && meters / seconds < 70;
             if (usable) times[index] = @(seconds);
             [weakSelf askTraffic:index + 1 times:times found:found || usable revision:revision];

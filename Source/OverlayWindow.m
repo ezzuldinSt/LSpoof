@@ -5,6 +5,8 @@
 #import "LSHooking.h"
 #import "PersistenceManager.h"
 #import "SessionController.h"
+#import "LSSteering.h"
+#import "LSStickView.h"
 #import "LSUI.h"
 #import "LSUnits.h"
 #import <objc/runtime.h>
@@ -16,9 +18,15 @@
 @end
 @implementation LSOpenerWindow
 - (BOOL)canBecomeKeyWindow { return NO; }
+- (void)sendEvent:(UIEvent *)event {
+    [super sendEvent:event];
+    [LSMenuCatcher window:self handledEvent:event];
+}
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = [super hitTest:point withEvent:event];
     if (!hit) return nil;
+    // While a menu is open, touches beside it close it.
+    if ([hit isKindOfClass:LSMenuCatcher.class]) return hit;
     if (hit == self.opener || [hit isDescendantOfView:self.opener]) return hit;
     UIView *root = self.rootViewController.view;
     // The open menu lives outside the root view; everything else passes through to the app.
@@ -142,14 +150,20 @@ static NSString * _Nullable LSOpenerDuration(NSTimeInterval seconds, BOOL spoken
 static NSString *LSOpenerStatus(BOOL spoken) {
     LSSessionSnapshot *snapshot = LSSessionController.shared.snapshot;
     LSSessionMode mode = snapshot.mode;
+    if (snapshot.steered) {
+        double kmh = snapshot.location.speed * 3.6;
+        return [@[@"Moving by hand", spoken ? LSSpokenSpeed(kmh) : LSSpeedText(kmh), LSSteering.shared.direction] componentsJoinedByString:spoken ? @", " : @" · "];
+    }
     LSRouteSimulator *engine = LSRouteSimulator.shared;
     NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithObject:spoken ? LSOpenerAnnouncement(mode) : LSSessionTitle(mode)];
     if (mode == LSSessionModeMoving || mode == LSSessionModePaused) {
         NSString *percent = [NSString stringWithFormat:spoken ? @"%.0f percent done" : @"%.0f%%", floor(LSOpenerRouteProgress() * 100)];
         BOOL held = engine.isHeldUp;
         if (engine.signalLost) [parts insertObject:@"No signal in the tunnel" atIndex:1];
+        NSString *visit = mode == LSSessionModeMoving ? LSVisitState(engine) : nil;
+        if (visit) parts[0] = visit;
         if (mode == LSSessionModeMoving && (engine.isWaitingAtStop || held)) {
-            parts[0] = held ? LSHaltName(engine.heldUpBy) : @"Waiting at a stop";
+            parts[0] = held ? LSHaltName(engine.heldUpBy) : (LSVisitWait(engine) ?: @"Waiting at a stop");
             [parts addObject:percent];
             double wait = held ? engine.heldUpRemaining : engine.waitRemaining;
             if (isfinite(wait) && wait > 0) {
@@ -158,7 +172,9 @@ static NSString *LSOpenerStatus(BOOL spoken) {
             }
         } else {
             [parts addObject:percent];
-            [parts addObject:LSOpenerSpeedText()];
+            // Creeping there, whatever speed is set.
+            double kmh = engine.currentSpeed * 3.6;
+            [parts addObject:visit ? (spoken ? LSSpokenSpeed(kmh) : LSSpeedText(kmh)) : LSOpenerSpeedText()];
             NSString *left = mode == LSSessionModeMoving ? LSOpenerDuration([engine remainingTimeEstimate], spoken) : nil;
             if (left) [parts addObject:[NSString stringWithFormat:@"%@ left", left]];
         }
@@ -205,7 +221,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
 
 // The touch, menu and accessibility element. Its value and actions are built on demand,
 // so nothing is computed for VoiceOver while it is off.
-@interface LSOpenerButton : UIButton
+@interface LSOpenerButton : LSMenuButton
 @property (nonatomic, weak) LSOpenerViewController *owner;
 @end
 @implementation LSOpenerButton
@@ -262,6 +278,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
 @property (nonatomic, strong, nullable) NSTimer *dimTimer;
 @property (nonatomic) LSSessionMode shownMode;
 @property (nonatomic) BOOL hasShownMode;
+@property (nonatomic) BOOL shownByHand;
 @property (nonatomic) CFTimeInterval lastRingUpdate;
 @property (nonatomic) CFTimeInterval lastHeadingUpdate;
 @property (nonatomic) CGFloat glyphAngle;
@@ -382,6 +399,8 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     button.frame = bounds;
     button.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     button.owner = self;
+    // Its menu grows out of the button and shrinks back into it: a disc, not its square frame.
+    LSSetCornerRadius(button, kLSOpenerSize / 2);
     button.accessibilityLabel = @"LSpoof";
     button.accessibilityHint = @"Opens the LSpoof picker. You can hide this button in Settings.";
     button.largeContentTitle = @"LSpoof";
@@ -426,7 +445,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
 - (void)sessionChanged:(NSNotification *)note {
     (void)note;
     LSSessionMode mode = LSSessionController.shared.snapshot.mode;
-    if (!self.hasShownMode || mode != self.shownMode) { [self updateForSessionAnimated:YES]; return; }
+    if (!self.hasShownMode || mode != self.shownMode || LSSessionController.shared.snapshot.steered != self.shownByHand) { [self updateForSessionAnimated:YES]; return; }
     // A turn-off that changed nothing must not leave its spoken hint for a later one.
     self.offFromQuickAction = NO;
     if (mode != LSSessionModeMoving || ![self isOnScreen]) return;
@@ -435,12 +454,16 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     CFTimeInterval now = CACurrentMediaTime();
     if (now - self.lastHeadingUpdate >= 0.25) {
         self.lastHeadingUpdate = now;
-        [self turnGlyphToHeading:LSRouteSimulator.shared.currentHeading animated:YES];
+        [self turnGlyphToHeading:[self shownHeading] animated:YES];
     }
-    if (now - self.lastRingUpdate >= 1) {
+    if (!self.shownByHand && now - self.lastRingUpdate >= 1) {
         self.lastRingUpdate = now;
         [self setRingProgress:LSOpenerRouteProgress() duration:1];
     }
+}
+- (CLLocationDirection)shownHeading {
+    LSSessionSnapshot *snapshot = LSSessionController.shared.snapshot;
+    return snapshot.steered ? snapshot.location.course : LSRouteSimulator.shared.currentHeading;
 }
 - (BOOL)isOnScreen {
     UIWindow *window = self.view.window;
@@ -449,11 +472,15 @@ static NSString *LSOpenerStatus(BOOL spoken) {
 - (void)updateForSessionAnimated:(BOOL)animated {
     LSSessionMode previous = self.shownMode, mode = LSSessionController.shared.snapshot.mode;
     BOOL changed = self.hasShownMode && previous != mode;
+    // By hand it starts and stops all the time: no ring, no bounce, nothing said.
+    BOOL wasByHand = self.shownByHand, byHand = LSSessionController.shared.snapshot.steered;
+    changed = changed || (self.hasShownMode && wasByHand && !byHand && mode == LSSessionModeMoving);
+    self.shownByHand = byHand;
     self.shownMode = mode;
     self.hasShownMode = YES;
     animated = animated && [self isOnScreen];
-    BOOL off = mode == LSSessionModeOff, route = mode == LSSessionModeMoving || mode == LSSessionModePaused;
-    BOOL arrived = changed && previous == LSSessionModeMoving && mode == LSSessionModeStatic && LSOpenerRouteComplete();
+    BOOL off = mode == LSSessionModeOff, route = !byHand && (mode == LSSessionModeMoving || mode == LSSessionModePaused);
+    BOOL arrived = changed && !wasByHand && previous == LSSessionModeMoving && mode == LSSessionModeStatic && LSOpenerRouteComplete();
     // Set before the tab is restyled below, so its progress stays up through the peek.
     if (arrived && animated && self.tucked) self.arrivalPeek = YES;
     UIImage *image = [UIImage systemImageNamed:LSOpenerSymbol(mode)];
@@ -498,13 +525,15 @@ static NSString *LSOpenerStatus(BOOL spoken) {
         });
     } else {
         [self setRingHidden:YES];
+        if (byHand) [self turnGlyphToHeading:[self shownHeading] animated:NO];
     }
     [self updateTab];
     [self applyAppearance];
     [self updateHalo];
     BOOL offerLast = self.offFromQuickAction && off && PersistenceManager.shared.hasStoredCoordinate;
     if (changed) self.offFromQuickAction = NO;
-    if (changed && animated) {
+    if (changed && animated && ((byHand && previous == LSSessionModeStatic) || (wasByHand && mode == LSSessionModeStatic))) [self wake];
+    else if (changed && animated) {
         [self wake];
         [self pop];
         if (arrived) LSHapticSuccess();
@@ -700,7 +729,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     // Over the coloured disc the preview is white; on its own the tab carries the state colour.
     self.tabGlyph.tintColor = preview && mode != LSSessionModeOff ? UIColor.whiteColor
         : (mode == LSSessionModeOff ? UIColor.secondaryLabelColor : LSSessionColor(mode));
-    BOOL route = mode == LSSessionModeMoving || mode == LSSessionModePaused;
+    BOOL route = !self.shownByHand && (mode == LSSessionModeMoving || mode == LSSessionModePaused);
     self.tabProgress.alpha = self.tucked && (route || self.arrivalPeek) ? 1 : 0;
     CGFloat offset = (kLSOpenerSize - kLSOpenerTabWidth) / 2;
     self.tabGlyph.center = CGPointMake(kLSOpenerSize / 2 + (self.right ? -offset : offset), kLSOpenerSize / 2);
@@ -1193,7 +1222,7 @@ static UIBezierPath *LSHintBubblePath(CGRect body, CGFloat r, BOOL tailOnRight, 
         hint.maskView.frame = hint.bounds;
         ((CAShapeLayer *)hint.maskView.layer).path = shape.CGPath;
     } else {
-        hint.layer.cornerRadius = radius;
+        LSSetCornerRadius(hint, radius);
     }
     // The mask (or the glass view's clip) hides the outer half of the stroke: 3 pt under
     // Increase Contrast shows 1.5 pt, like the tab's track. Liquid Glass has its own rim otherwise.
@@ -1240,7 +1269,7 @@ static UIBezierPath *LSHintBubblePath(CGRect body, CGFloat r, BOOL tailOnRight, 
 }
 - (NSArray<UIMenuElement *> *)quickActions {
     __weak typeof(self) weakSelf = self;
-    LSSessionMode mode = LSSessionController.shared.snapshot.mode;
+    LSSessionMode mode = [self menuMode];
     NSMutableArray<UIMenuElement *> *sections = [NSMutableArray array];
     UIMenu *(^section)(NSString *, NSArray<UIMenuElement *> *) = ^UIMenu *(NSString *title, NSArray<UIMenuElement *> *children) {
         return [UIMenu menuWithTitle:title image:nil identifier:nil options:UIMenuOptionsDisplayInline children:children];
@@ -1287,14 +1316,21 @@ static UIBezierPath *LSHintBubblePath(CGRect body, CGFloat r, BOOL tailOnRight, 
         [first addObject:tuck];
         [sections addObject:section(@"", first)];
     }
+    // Moving by hand (#34): from where the location is, or the real one when nothing is applied.
+    BOOL stick = LSSteering.shared.isOpen;
+    UIAction *joystick = [UIAction actionWithTitle:stick ? @"Close joystick" : @"Joystick" image:[UIImage systemImageNamed:@"gamecontroller"] identifier:nil
+                                           handler:^(__unused UIAction *action) { [weakSelf toggleJoystick]; }];
+    if (!stick) joystick.subtitle = mode == LSSessionModeOff ? @"Move by hand, from your real location" : (mode == LSSessionModeStatic ? @"Move the location by hand" : @"Stops the route");
     // Recording the real route goes on beside whatever is applied (#34).
     LSRecorder *recorder = LSRecorder.shared;
     BOOL recording = recorder.state == LSRecorderStateRecording, unsaved = recorder.state == LSRecorderStateStopped;
     UIAction *record = [UIAction actionWithTitle:recording ? @"Stop recording" : (unsaved ? @"Save the recording…" : @"Start recording")
                                            image:[UIImage systemImageNamed:recording ? @"stop.circle" : @"record.circle"] identifier:nil
                                          handler:^(__unused UIAction *action) { [weakSelf toggleRecording]; }];
-    record.subtitle = recording || unsaved ? [NSString stringWithFormat:@"%@ so far", LSDistanceText(recorder.distance, NO)] : @"Your real route, to save or replay";
-    [sections addObject:section(@"", @[record])];
+    // While a route plays there are more rows: kept short, so Turn off is not pushed under the header.
+    BOOL full = mode == LSSessionModeMoving || mode == LSSessionModePaused;
+    record.subtitle = recording || unsaved ? [NSString stringWithFormat:@"%@ so far", LSDistanceText(recorder.distance, NO)] : (full ? nil : @"Your real route, to save or replay");
+    [sections addObject:section(@"", @[joystick, record])];
     if (mode != LSSessionModeOff) {
         UIAction *off = [UIAction actionWithTitle:@"Turn off" image:[UIImage systemImageNamed:@"power"] identifier:nil handler:^(__unused UIAction *action) { [weakSelf turnOff]; }];
         off.attributes = UIMenuElementAttributesDestructive;
@@ -1329,6 +1365,17 @@ static UIBezierPath *LSHintBubblePath(CGRect body, CGFloat r, BOOL tailOnRight, 
         LSOpenerAnnounce(direction > 0 ? @"Already at the fastest speed" : @"Already at the slowest speed");
     }
     [self refreshVisibleMenu];
+}
+// Standing still or moving by hand, the menu offers the same: there is no route to control.
+- (LSSessionMode)menuMode {
+    LSSessionSnapshot *snapshot = LSSessionController.shared.snapshot;
+    return snapshot.steered ? LSSessionModeStatic : snapshot.mode;
+}
+- (void)toggleJoystick {
+    LSSteering *steering = LSSteering.shared;
+    LSHapticSelection();
+    if (steering.isOpen) { [steering close]; LSOpenerAnnounce(@"Joystick closed"); }
+    else { [steering open]; LSOpenerAnnounce(@"Joystick opened"); }
 }
 - (void)toggleRecording {
     LSRecorder *recorder = LSRecorder.shared;
@@ -1375,7 +1422,7 @@ static UIBezierPath *LSHintBubblePath(CGRect body, CGFloat r, BOOL tailOnRight, 
 }
 - (NSArray<UIAccessibilityCustomAction *> *)accessibilityQuickActions {
     __weak typeof(self) weakSelf = self;
-    LSSessionMode mode = LSSessionController.shared.snapshot.mode;
+    LSSessionMode mode = [self menuMode];
     NSMutableArray<UIAccessibilityCustomAction *> *actions = [NSMutableArray array];
     void (^add)(NSString *, NSString *, dispatch_block_t) = ^(NSString *name, NSString *symbol, dispatch_block_t block) {
         [actions addObject:[[UIAccessibilityCustomAction alloc] initWithName:name image:[UIImage systemImageNamed:symbol]
@@ -1393,6 +1440,7 @@ static UIBezierPath *LSHintBubblePath(CGRect body, CGFloat r, BOOL tailOnRight, 
         add(@"Resume route", @"play.fill", ^{ [weakSelf resumeStoppedRoute]; });
     }
     if (mode != LSSessionModeOff) add(@"Turn off", @"power", ^{ [weakSelf turnOff]; });
+    add(LSSteering.shared.isOpen ? @"Close joystick" : @"Open joystick", @"gamecontroller", ^{ [weakSelf toggleJoystick]; });
     LSRecorderState recorder = LSRecorder.shared.state;
     add(recorder == LSRecorderStateIdle ? @"Start recording" : (recorder == LSRecorderStateRecording ? @"Stop recording" : @"Save the recording"),
         @"record.circle", ^{ [weakSelf toggleRecording]; });
@@ -1411,6 +1459,7 @@ static UIBezierPath *LSHintBubblePath(CGRect body, CGFloat r, BOOL tailOnRight, 
 @property (nonatomic, weak, nullable) UIWindowScene *scene;
 @property (nonatomic, weak, nullable) UIWindow *hostWindow;
 @property (nonatomic, strong, nullable) LSOpenerWindow *openerWindow;
+@property (nonatomic, strong, nullable) LSOpenerWindow *stickWindow;
 @property (nonatomic, weak, nullable) MapPickerViewController *picker;
 @property (nonatomic, strong, nullable) NSTimer *holdTimer;
 @property (nonatomic) BOOL triggered;
@@ -1429,6 +1478,7 @@ static UIBezierPath *LSHintBubblePath(CGRect body, CGFloat r, BOOL tailOnRight, 
 
 @interface LSOverlayManager ()
 @property (nonatomic) BOOL installed;
+@property (nonatomic) BOOL stickOpen;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, LSOverlayState *> *states;
 + (instancetype)shared;
 - (LSOverlayState *)stateForWindow:(UIWindow *)window;
@@ -1471,6 +1521,7 @@ static void LSInstallEventHook(void) {
     for (NSNotificationName name in @[UIApplicationDidFinishLaunchingNotification, UIApplicationDidBecomeActiveNotification, UISceneDidActivateNotification]) {
         [center addObserver:manager selector:@selector(activated:) name:name object:nil];
     }
+    [center addObserver:manager selector:@selector(steeringChanged:) name:LSSteeringDidChangeNotification object:nil];
     for (NSNotificationName name in @[UIApplicationDidEnterBackgroundNotification, UISceneWillDeactivateNotification]) {
         [center addObserver:manager selector:@selector(deactivated:) name:name object:nil];
     }
@@ -1532,6 +1583,42 @@ static void LSInstallEventHook(void) {
         if (visible && !state.openerWindow) [self createOpener:state];
         [self setOpener:state visible:visible animated:YES];
     }
+    [self refreshSticks];
+}
+// The joystick shows in every scene in front, except under the picker.
+- (void)refreshSticks {
+    BOOL covered = NO, open = LSSteering.shared.isOpen;
+    for (LSOverlayState *state in self.states.allValues) {
+        BOOL front = [self isForeground:state];
+        covered = covered || (front && (state.picker || state.presenting));
+        BOOL visible = open && front && !state.picker && !state.presenting;
+        if (visible && !state.stickWindow) [self createStick:state];
+        LSOpenerWindow *window = state.stickWindow;
+        if (!window || window.hidden == !visible) continue;
+        window.hidden = !visible;
+        if (visible) [(LSStickViewController *)window.rootViewController stickWillAppear];
+    }
+    LSSteering.shared.suspended = open && covered;
+}
+- (void)createStick:(LSOverlayState *)state {
+    LSOpenerWindow *window = state.scene ? [[LSOpenerWindow alloc] initWithWindowScene:state.scene] : [[LSOpenerWindow alloc] initWithFrame:state.hostWindow.bounds];
+    // Under the floating button, so its menu opens over the joystick.
+    window.windowLevel = UIWindowLevelNormal + 0.5;
+    window.backgroundColor = UIColor.clearColor;
+    LSStickViewController *controller = [[LSStickViewController alloc] init];
+    window.rootViewController = controller;
+    (void)controller.view;
+    window.opener = controller.panel;
+    window.hidden = YES;
+    state.stickWindow = window;
+}
+- (void)steeringChanged:(NSNotification *)note {
+    (void)note;
+    // Many times a second while it moves; only opening and closing concern the windows.
+    BOOL open = LSSteering.shared.isOpen;
+    if (open == self.stickOpen) return;
+    self.stickOpen = open;
+    [self refresh];
 }
 // animated: the opener shrinks away first (and a fade already under way is left to finish);
 // otherwise it hides at once, as for backgrounding.
@@ -1592,6 +1679,7 @@ static void LSInstallEventHook(void) {
     state.presenting = YES;
     [state.holdTimer invalidate]; state.holdTimer = nil;
     [self setOpener:state visible:NO animated:YES];
+    [self refreshSticks];
     __weak LSOverlayState *weakState = state;
     picker.didDismiss = ^{
         LSOverlayState *state = weakState;
@@ -1657,8 +1745,10 @@ static void LSInstallEventHook(void) {
         [state.holdTimer invalidate]; state.holdTimer = nil;
         if (state.activeTouches >= 3) state.triggered = YES;
         [self setOpener:state visible:NO animated:NO];
+        state.stickWindow.hidden = YES;
         // Preserve the picker reference and release latch through background/foreground.
     }
+    [LSSteering.shared appWentAway];
 }
 - (void)disconnected:(NSNotification *)note {
     for (NSString *key in self.states.allKeys) {
@@ -1667,6 +1757,8 @@ static void LSInstallEventHook(void) {
             [state.holdTimer invalidate];
             [self setOpener:state visible:NO animated:NO];
             state.openerWindow = nil;
+            state.stickWindow.hidden = YES;
+            state.stickWindow = nil;
             [self.states removeObjectForKey:key];
         }
     }

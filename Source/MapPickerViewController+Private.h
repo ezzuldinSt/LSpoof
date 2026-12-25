@@ -4,6 +4,7 @@
 #import "LSUI.h"
 #import "LSRoute.h"
 #import "LSRouteStore.h"
+#import "LSPlaceVisit.h"
 #import <MapKit/MapKit.h>
 NS_ASSUME_NONNULL_BEGIN
 
@@ -323,6 +324,10 @@ FOUNDATION_EXPORT NSURL * _Nullable LSWriteTrackFile(NSData *trackPoints, NSStri
 // Asks for what the draft's switches need and its route lacks.
 - (void)refreshRoads;
 - (void)roadsChanged:(NSNotification *)note;
+// Asks whether OpenStreetMap's servers may be used, with what is sent there, unless that is settled.
+- (void)askForRoadLookup:(dispatch_block_t)allowed;
+// Takes back every yes to OpenStreetMap's servers.
+- (void)forbidRoadLookup;
 // The draft has a part on the driving path, whose roads can be known.
 - (BOOL)draftDrives;
 // A leg at this speed on this path is driven at the limits.
@@ -341,6 +346,34 @@ FOUNDATION_EXPORT NSURL * _Nullable LSWriteTrackFile(NSData *trackPoints, NSStri
 @property (nonatomic) double draftLimitFactor;
 @property (nonatomic, strong) UILabel *roadsLabel;
 @property (nonatomic, strong) UIView *roadsWrap;
+@end
+// Garages, drive-thrus and gates: what kind of place a stop or To is (#34;
+// MapPickerViewController+Places.m).
+FOUNDATION_EXPORT NSString *LSVisitSymbol(int kind);
+@interface MapPickerViewController (LSPlacesUI)
+- (void)buildVisitButtons;
+- (void)updateVisitButtons;
+// The submenu "Type of place" for a stop's menu, built when it opens.
+- (UIMenu *)visitMenuForPlace:(MKPointAnnotation *)place;
+// "garage, floor 5"; nil for an ordinary place.
+- (nullable NSString *)visitCaptionOfPlace:(MKPointAnnotation *)place;
+// What the route does at such places, for its summary.
+- (NSArray<NSString *> *)visitSummaryOfRoute:(LSRoute *)route;
+// Asks for the building's shape when the place needs it and the user allowed it.
+- (void)lookUpVisitOfPlace:(nullable MKPointAnnotation *)place;
+@end
+@interface MapPickerViewController (LSPlacesStorage) // In MapPickerViewController+Route.m, where the places keep their settings.
+- (nullable LSPlaceVisit *)visitOfPlace:(nullable MKPointAnnotation *)place;
+- (void)storeVisit:(nullable LSPlaceVisit *)visit ofPlace:(MKPointAnnotation *)place;
+- (double)waitOfPlace:(nullable MKPointAnnotation *)place;
+- (void)rebuildAfterVisitChange;
+- (BOOL)isPlayingDraft;
+@end
+@interface MapPickerViewController () // Type of place
+@property (nonatomic, strong) UIButton *fromVisitButton;
+@property (nonatomic, strong) UIButton *toVisitButton;
+// The place whose building is being looked up.
+@property (nonatomic, weak, nullable) MKPointAnnotation *visitLookup;
 @end
 @interface MapPickerViewController () // Recorder (#34; MapPickerViewController+Record.m)
 @property (nonatomic, strong) UIButton *recordButton;

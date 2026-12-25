@@ -40,10 +40,18 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) double roadLimitFactor;    // 0.5 to 1.5 times the limit.
 // The user agreed that a route's line goes to OpenStreetMap's public servers. Never backed up.
 @property (nonatomic, assign) BOOL roadLookupAllowed;
+// The same for the building at a garage or drive-thru, which takes only the coordinates of that place.
+@property (nonatomic, assign) BOOL buildingLookupAllowed;
 @property (nonatomic, assign) BOOL continueInBackground;
 // Wander radius for the held location when it came from a saved place with its own
 // radius: NAN uses the global setting, 0 turns wandering off, otherwise meters.
 @property (nonatomic, assign) double activeRadiusOverride;
+// Where the held spot is a parking spot in a garage: its height above the street in meters, and how
+// good a position is there; 0 for the usual accuracy.
+@property (nonatomic, assign) double heldHeight;
+@property (nonatomic, assign) double heldAccuracy;
+// How fast the joystick goes with the stick all the way out, 1 to 500 km/h.
+@property (nonatomic, assign) double stickSpeedKmh;
 
 - (NSArray<NSDictionary *> *)recentLocations;
 - (void)recordRecentCoordinate:(CLLocationCoordinate2D)coordinate name:(nullable NSString *)name;

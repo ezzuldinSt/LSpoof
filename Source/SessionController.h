@@ -25,6 +25,8 @@ FOUNDATION_EXPORT NSNotificationName const LSSessionDidChangeNotification;
 // In a tunnel (#34): the location is the last one from before it, with the time it had then, and
 // no updates are due until the exit.
 @property (nonatomic, readonly) BOOL signalLost;
+// Moving by hand (#34), with the joystick or a game controller, and not along a route.
+@property (nonatomic, readonly) BOOL steered;
 @end
 
 // A route that stopped part-way, because the app quit or after Stop and hold, and can go on
@@ -69,6 +71,16 @@ FOUNDATION_EXPORT NSNotificationName const LSSessionDidChangeNotification;
 - (void)resume;
 - (void)stopAndHold;
 - (void)disable;
+
+// Moving the location by hand (#34). It begins where the location is held; a playing route stops
+// there first, as with Stop and hold, and can be resumed. NO when nothing is applied. Ends by
+// itself when a route starts, another place is applied or spoofing is turned off. See LSSteering,
+// which drives this.
+@property (nonatomic, readonly) BOOL isSteering;
+- (BOOL)beginSteering;
+// speed in m/s; 0 holds the location there.
+- (void)steerTo:(CLLocationCoordinate2D)coordinate heading:(CLLocationDirection)heading speed:(double)speed;
+- (void)endSteering;
 @end
 
 NS_ASSUME_NONNULL_END

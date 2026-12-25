@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the host tests for the parts of LSpoof that don't need UIKit: the motion
-# model, the track codecs, the recorder's filter, GPX/TCX/FIT reading and writing, map links, and the saved
-# route format.
+# model, the track codecs, the recorder's filter, GPX/TCX/FIT reading and writing, map links, the saved
+# route format, OpenStreetMap's roads, garages and drive-thrus, and the joystick's motion.
 #
 #   Tests/run.sh          # all tests
 #   Tests/run.sh c        # only the C tests (no Objective-C toolchain needed)
@@ -67,9 +67,12 @@ build_objc "$OUT/trackio_tests" Tests/trackio_tests.m Source/LSTrackIO.m Source/
 run trackio_tests
 build_objc "$OUT/maplinks_tests" Tests/maplinks_tests.m Source/LSMapLinks.m
 run maplinks_tests
-build_objc "$OUT/routearchive_tests" Tests/routearchive_tests.m Source/LSRouteArchive.m Source/LSRouteStore.m
+build_objc "$OUT/routearchive_tests" Tests/routearchive_tests.m Source/LSRouteArchive.m Source/LSRouteStore.m \
+    Source/LSPlaceVisit.m Source/LSManoeuvre.c Source/RouteGeometry.c
 run routearchive_tests
 build_objc "$OUT/road_tests" Tests/road_tests.m Source/LSRoadData.m Source/LSRoadMatch.c
 run road_tests
+build_objc "$OUT/visit_tests" Tests/visit_tests.m Source/LSPlaceVisit.m Source/LSManoeuvre.c Source/LSStick.c Source/RouteMotion.c Source/RouteGeometry.c
+run visit_tests
 
 exit "$FAILED"

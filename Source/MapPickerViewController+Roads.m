@@ -238,7 +238,7 @@ static NSString *LSCounted(NSUInteger count, NSString *one, NSString *many) {
 - (void)askForRoadLookup:(dispatch_block_t)allowed {
     if (PersistenceManager.shared.roadLookupAllowed) { allowed(); return; }
     NSString *message = [NSString stringWithFormat:@"The limits, lights, signs and tunnels come from OpenStreetMap. To find them, the line of your driving route, with its start and end, is sent to two public map servers: %@. "
-                         "They also see your IP address, like any website. Nothing else is sent, and only while one of these is on.", LSRoads.serverNames];
+                         "They also see your IP address, like any website. Nothing else is sent. The line only goes out while one of these is on; a place marked as a garage or drive-thru also asks for its building.", LSRoads.serverNames];
     [self confirmAction:@"Look up roads online?" message:message button:@"Look up roads" action:^{
         PersistenceManager.shared.roadLookupAllowed = YES;
         allowed();
@@ -247,6 +247,7 @@ static NSString *LSCounted(NSUInteger count, NSString *one, NSString *many) {
 
 - (void)forbidRoadLookup {
     PersistenceManager.shared.roadLookupAllowed = NO;
+    PersistenceManager.shared.buildingLookupAllowed = NO;
     [self setRoadSwitches:@[@(LSRoadSwitchLimits), @(LSRoadSwitchLights), @(LSRoadSwitchTunnels)] on:NO];
     [self showMessage:@"No more lookups on OpenStreetMap’s servers." symbol:@"hand.raised.fill"];
 }

@@ -1156,9 +1156,17 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     *color = UIColor.systemGrayColor;
 }
 - (UITableViewCell *)savedCell:(NSIndexPath *)path {
-    LSSavedRowCell *cell = (LSSavedRowCell *)[self.savedTable dequeueReusableCellWithIdentifier:@"LSSavedRow"];
-    if (![cell isKindOfClass:LSSavedRowCell.class]) cell = [[LSSavedRowCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"LSSavedRow"];
+    // The rows that stand in for an empty list have a line less. Reused for a route, such a cell was
+    // still measured without that line and cut the name off, so the two kinds are kept apart.
+    NSString *key = [self savedKeyAtPath:path];
+    BOOL standIn = !key || [@[LSSavedEmptyKey, LSRecentsEmptyKey, LSSavedNoMatchKey] containsObject:key];
+    NSString *kind = standIn ? @"LSSavedStandIn" : @"LSSavedRow";
+    LSSavedRowCell *cell = (LSSavedRowCell *)[self.savedTable dequeueReusableCellWithIdentifier:kind];
+    if (![cell isKindOfClass:LSSavedRowCell.class]) cell = [[LSSavedRowCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:kind];
     [self configureSavedCell:cell path:path];
+    // Lines shown or hidden count in the height the table asks for next.
+    [cell setNeedsUpdateConstraints];
+    [cell updateConstraintsIfNeeded];
     return cell;
 }
 - (void)configureSavedCell:(LSSavedRowCell *)cell path:(NSIndexPath *)path {

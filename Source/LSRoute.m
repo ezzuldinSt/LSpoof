@@ -9,6 +9,8 @@ static const NSUInteger kLSMaximumPoints = 50000;
 const MKDirectionsTransportType LSTransportTypeDirect = 1UL << 16;
 // How far from its street a place may be for a path to carry on to it.
 static const double kLSReachMinimum = 3.0, kLSReachMaximum = 150.0;
+// A gate keeps a car for a minute, unless its stop says otherwise.
+static const double kLSGateSeconds = 60.0;
 
 static double LSHaversine(CLLocationCoordinate2D a, CLLocationCoordinate2D b) {
     const double radians = M_PI / 180.0;
@@ -42,12 +44,16 @@ MKDirectionsTransportType LSTransportTypeForArchivePath(NSString *path, MKDirect
     return [self waypointWithName:name coordinate:coordinate wait:NAN];
 }
 + (instancetype)waypointWithName:(NSString *)name coordinate:(CLLocationCoordinate2D)coordinate wait:(double)wait {
+    return [self waypointWithName:name coordinate:coordinate wait:wait visit:nil];
+}
++ (instancetype)waypointWithName:(NSString *)name coordinate:(CLLocationCoordinate2D)coordinate wait:(double)wait visit:(LSPlaceVisit *)visit {
     LSRouteWaypoint *waypoint = [[self alloc] init];
     NSString *trimmed = [name isKindOfClass:NSString.class] ? [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"";
     if (trimmed.length > 120) trimmed = [trimmed substringToIndex:120];
     waypoint->_name = trimmed.length ? [trimmed copy] : @"Map point";
     waypoint->_coordinate = coordinate;
     waypoint->_wait = isfinite(wait) && wait >= 0 && wait <= 3600 ? wait : NAN;
+    waypoint->_visit = [visit isKindOfClass:LSPlaceVisit.class] ? visit : nil;
     return waypoint;
 }
 - (id)copyWithZone:(NSZone *)zone { (void)zone; return self; }
@@ -133,6 +139,8 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     NSMutableData *_pauseData;
     // Distance along the path of each stop marker passed to initWithRaw, in order.
     NSArray<NSNumber *> *_markerDistances;
+    // The same for the points passed as marks, which are no stops.
+    NSArray<NSNumber *> *_markDistances;
 }
 @property (nonatomic, readwrite, copy) NSArray<NSNumber *> *stopDistances;
 @property (nonatomic, readwrite, copy) NSArray<NSNumber *> *stopDwells;
@@ -145,6 +153,7 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
 @property (nonatomic, readwrite) BOOL fromTrack;
 @property (nonatomic, readwrite) MKPolyline *polyline;
 @property (nonatomic, readwrite, nullable) LSRoadData *road;
+@property (nonatomic, readwrite, nullable) NSData *manoeuvres;
 @property (nonatomic, readwrite, nullable) NSDate *trafficDate;
 @end
 
@@ -170,11 +179,15 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
 // stationary stretches of a timed track into pauses, and maps stop markers.
 - (nullable instancetype)initWithRaw:(const CLLocationCoordinate2D *)raw times:(const double *)rawTimes count:(NSUInteger)count
                        stopMarkers:(NSArray<NSNumber *> *)markers {
+    return [self initWithRaw:raw times:rawTimes count:count stopMarkers:markers marks:@[]];
+}
+- (nullable instancetype)initWithRaw:(const CLLocationCoordinate2D *)raw times:(const double *)rawTimes count:(NSUInteger)count
+                       stopMarkers:(NSArray<NSNumber *> *)markers marks:(NSArray<NSNumber *> *)marks {
     self = [super init];
     if (!self || !raw || count < 2) return nil;
     // Thinning keeps every stride-th point plus the last one and each stop marker; leave room
     // for those, or a long path kept a few points over the limit and could not be read back.
-    NSUInteger budget = kLSMaximumPoints - 1 - MIN(markers.count, kLSMaximumPoints / 2);
+    NSUInteger budget = kLSMaximumPoints - 1 - MIN(markers.count + marks.count, kLSMaximumPoints / 2);
     NSUInteger stride = count > kLSMaximumPoints ? (count + budget - 1) / budget : 1;
     BOOL timed = rawTimes != NULL;
     _coordinateData = [NSMutableData data];
@@ -185,7 +198,7 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     CLLocationCoordinate2D last = kCLLocationCoordinate2DInvalid;
     double cumulative = 0.0, lastTime = NAN, stillUntil = NAN;
     NSInteger keptCount = 0;
-    NSSet<NSNumber *> *markerSet = [NSSet setWithArray:markers ?: @[]];
+    NSSet<NSNumber *> *markerSet = [NSSet setWithArray:[markers ?: @[] arrayByAddingObjectsFromArray:marks]];
     for (NSUInteger index = 0; index < count; index++) {
         CLLocationCoordinate2D coordinate = raw[index];
         double time = timed ? rawTimes[index] : NAN;
@@ -256,13 +269,17 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
         [dwells addObject:stops[kept]];
     }
     // Where each leg ends, at the same point as its stop, so the two agree exactly.
-    NSMutableArray<NSNumber *> *markerDistances = [NSMutableArray arrayWithCapacity:markers.count];
-    for (NSNumber *marker in markers) {
-        NSUInteger rawIndex = marker.unsignedIntegerValue;
-        NSInteger kept = rawIndex < keptForRaw.count ? keptForRaw[rawIndex].integerValue : keptCount - 1;
-        [markerDistances addObject:@(cumulativeValues[MAX(0, MIN(keptCount - 1, kept))])];
-    }
-    _markerDistances = [markerDistances copy];
+    NSArray<NSNumber *> *(^distancesOf)(NSArray<NSNumber *> *) = ^NSArray<NSNumber *> *(NSArray<NSNumber *> *points) {
+        NSMutableArray<NSNumber *> *result = [NSMutableArray arrayWithCapacity:points.count];
+        for (NSNumber *point in points) {
+            NSUInteger rawIndex = point.unsignedIntegerValue;
+            NSInteger kept = rawIndex < keptForRaw.count ? keptForRaw[rawIndex].integerValue : keptCount - 1;
+            [result addObject:@(cumulativeValues[MAX(0, MIN(keptCount - 1, kept))])];
+        }
+        return result;
+    };
+    _markerDistances = distancesOf(markers ?: @[]);
+    _markDistances = distancesOf(marks);
     _stopDistances = [distances copy];
     _stopDwells = [dwells copy];
     _waypoints = @[];
@@ -286,23 +303,35 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
 + (instancetype)routeWithLegPaths:(NSArray<LSRouteLegPath *> *)paths waypoints:(NSArray<LSRouteWaypoint *> *)waypoints
                     transportType:(MKDirectionsTransportType)transportType legSpeeds:(NSArray<NSNumber *> *)speeds {
     if (!paths.count || waypoints.count != paths.count + 1 || (speeds && speeds.count != paths.count)) return nil;
-    NSMutableData *raw = [NSMutableData data];
-    NSMutableArray<NSNumber *> *markers = [NSMutableArray array];
+    NSMutableArray<NSData *> *streets = [NSMutableArray arrayWithCapacity:paths.count];
     NSTimeInterval eta = 0;
-    for (NSUInteger legIndex = 0; legIndex < paths.count; legIndex++) {
-        MKPolyline *polyline = paths[legIndex].polyline;
-        NSUInteger count = polyline.pointCount;
+    for (LSRouteLegPath *path in paths) {
+        NSUInteger count = path.polyline.pointCount;
         if (count < 2) return nil;
-        CLLocationCoordinate2D *buffer = malloc(sizeof(CLLocationCoordinate2D) * count);
-        if (!buffer) return nil;
-        [polyline getCoordinates:buffer range:NSMakeRange(0, count)];
-        [raw appendBytes:buffer length:sizeof(CLLocationCoordinate2D) * count];
-        free(buffer);
-        if (legIndex + 1 < paths.count) [markers addObject:@(raw.length / sizeof(CLLocationCoordinate2D) - 1)];
-        eta += paths[legIndex].expectedTravelTime;
+        NSMutableData *points = [NSMutableData dataWithLength:sizeof(CLLocationCoordinate2D) * count];
+        if (!points) return nil;
+        [path.polyline getCoordinates:points.mutableBytes range:NSMakeRange(0, count)];
+        [streets addObject:points];
+        eta += path.expectedTravelTime;
     }
-    LSRoute *route = [[self alloc] initWithRaw:raw.bytes times:NULL count:raw.length / sizeof(CLLocationCoordinate2D) stopMarkers:markers];
+    NSMutableData *places = [NSMutableData data];
+    NSMutableArray *visits = [NSMutableArray array];
+    NSMutableArray<NSNumber *> *goesOn = [NSMutableArray array];
+    for (NSUInteger index = 0; index < waypoints.count; index++) {
+        CLLocationCoordinate2D place = waypoints[index].coordinate;
+        [places appendBytes:&place length:sizeof place];
+        [visits addObject:waypoints[index].visit ?: (id)NSNull.null];
+        // Driven in means driven out; who left the car there takes the stairs.
+        BOOL first = index == 0, last = index == paths.count;
+        [goesOn addObject:@(first ? paths.firstObject.transportType != MKDirectionsTransportTypeWalking
+                                  : !last && paths[index].transportType == paths[index - 1].transportType && paths[index].transportType != MKDirectionsTransportTypeWalking)];
+    }
+    LSVisitedPath *whole = [LSVisitedPath pathWithStreets:streets places:places visits:visits goesOn:goesOn];
+    if (!whole) return nil;
+    LSRoute *route = [[self alloc] initWithRaw:whole.points.bytes times:NULL count:whole.points.length / sizeof(CLLocationCoordinate2D)
+                                   stopMarkers:whole.legEnds marks:whole.marks];
     if (!route) return nil;
+    route.manoeuvres = [whole manoeuvresWithDistances:route->_markDistances];
     route.waypoints = waypoints;
     route.transportType = transportType;
     route.expectedTravelTime = eta;
@@ -438,6 +467,7 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     route.polyline = self.polyline;
     route.legs = self.legs;
     route.road = self.road;
+    route.manoeuvres = self.manoeuvres;
     route.trafficDate = self.trafficDate;
     return route;
 }
@@ -464,7 +494,7 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     NSMutableArray<LSRouteWaypoint *> *waypoints = [NSMutableArray arrayWithCapacity:waits.count];
     for (NSUInteger index = 0; index < waits.count; index++) {
         LSRouteWaypoint *old = self.waypoints[index];
-        [waypoints addObject:[LSRouteWaypoint waypointWithName:old.name coordinate:old.coordinate wait:waits[index].doubleValue]];
+        [waypoints addObject:[LSRouteWaypoint waypointWithName:old.name coordinate:old.coordinate wait:waits[index].doubleValue visit:old.visit]];
     }
     route.waypoints = waypoints;
     return route;
@@ -476,6 +506,10 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     // A stop is where a leg ends. Two stops at one spot are one stop here, with the longer wait.
     for (NSUInteger leg = 0; leg + 1 < self.legs.count && leg + 2 < self.waypoints.count; leg++) {
         double own = self.waypoints[leg + 1].wait;
+        int kind = self.waypoints[leg + 1].visit.kind;
+        if (kind == LSVisitGate && !isfinite(own)) own = kLSGateSeconds;
+        // The car stops at the speaker and the window, and is off as soon as it is around.
+        else if (kind == LSVisitDriveThru) own = 0;
         if (isfinite(own) && fabs(self.legs[leg].endDistance - meters) < 1e-3) wait = isfinite(wait) ? MAX(wait, own) : own;
     }
     return wait;
@@ -505,9 +539,23 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     return [LSRouteLegPath pathWithPolyline:polyline expectedTravelTime:leg.expectedTravelTime transportType:leg.transportType];
 }
 
+- (void)getStreetStart:(double *)start end:(double *)end ofLegAtIndex:(NSUInteger)index {
+    LSRouteLeg *leg = index < self.legs.count ? self.legs[index] : nil;
+    double from = leg.startDistance, to = leg.endDistance;
+    const LSManoeuvre *parts = self.manoeuvres.bytes;
+    for (NSUInteger each = 0; each < self.manoeuvres.length / sizeof *parts; each++) {
+        // A leg can begin with the way out of one place and end with the way into the next.
+        if (parts[each].place == (int)index && parts[each].start >= leg.startDistance - 1e-3) from = MAX(from, parts[each].end);
+        else if (parts[each].place == (int)index + 1 && parts[each].start < leg.endDistance - 1e-3) to = MIN(to, parts[each].start);
+    }
+    *start = MIN(from, to);
+    *end = to;
+}
+
 - (NSData *)coordinatesForLegAtIndex:(NSUInteger)index {
     if (index >= self.legs.count || self.fromTrack) return nil;
-    LSRouteLeg *leg = self.legs[index];
+    double streetStart = 0, streetEnd = 0;
+    [self getStreetStart:&streetStart end:&streetEnd ofLegAtIndex:index];
     NSUInteger count = self.pointCount;
     const double *cumulative = self.cumulativeDistances;
     // The points at the leg's start and end; they are exact cumulative values.
@@ -520,7 +568,7 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
         if (low > 0 && fabs(cumulative[low - 1] - meters) <= fabs(cumulative[low] - meters)) low--;
         return low;
     };
-    NSUInteger first = nearest(leg.startDistance), last = nearest(leg.endDistance);
+    NSUInteger first = nearest(streetStart), last = nearest(streetEnd);
     if (last <= first) return nil;
     return [NSData dataWithBytes:self.coordinates + first length:(last - first + 1) * sizeof(CLLocationCoordinate2D)];
 }
@@ -532,6 +580,7 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     for (LSRouteWaypoint *waypoint in self.waypoints) {
         NSMutableDictionary *entry = [@{@"name":waypoint.name, @"lat":@(waypoint.coordinate.latitude), @"lon":@(waypoint.coordinate.longitude)} mutableCopy];
         if (isfinite(waypoint.wait)) entry[@"wait"] = @(waypoint.wait);
+        if (waypoint.visit) entry[@"visit"] = waypoint.visit.dictionaryRepresentation;
         [waypoints addObject:entry];
     }
     NSMutableArray *stops = [NSMutableArray array];
@@ -548,6 +597,7 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     }
     if (legs.count) dictionary[@"legs"] = legs;
     if (self.road) dictionary[@"road"] = self.road.dictionaryRepresentation;
+    if (self.manoeuvres) dictionary[@"manoeuvres"] = LSManoeuvreList(self.manoeuvres);
     if (self.trafficDate) dictionary[@"trafficAt"] = @(self.trafficDate.timeIntervalSince1970);
     if (self.recordedStartDate) dictionary[@"start"] = @(self.recordedStartDate.timeIntervalSince1970);
     if (self.fromTrack) dictionary[@"track"] = @YES;
@@ -601,7 +651,8 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
         id wait = entry[@"wait"];
         if (LSCoordinateUsable(coordinate)) {
             [waypoints addObject:[LSRouteWaypoint waypointWithName:entry[@"name"] coordinate:coordinate
-                                                              wait:[wait isKindOfClass:NSNumber.class] ? [wait doubleValue] : NAN]];
+                                                              wait:[wait isKindOfClass:NSNumber.class] ? [wait doubleValue] : NAN
+                                                             visit:[LSPlaceVisit visitFromDictionary:entry[@"visit"]]]];
         }
     }
     if (waypoints.count < 2) {
@@ -619,6 +670,7 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     if ([start isKindOfClass:NSNumber.class] && route.hasTiming) route.recordedStartDate = [NSDate dateWithTimeIntervalSince1970:[start doubleValue]];
     route.fromTrack = [dictionary[@"track"] isEqual:@YES];
     [route restoreLegs:dictionary[@"legs"]];
+    if (!route.fromTrack) route.manoeuvres = LSManoeuvresFromList(dictionary[@"manoeuvres"], route.distance);
     if (dictionary[@"road"]) route.road = [LSRoadData dataFromDictionary:dictionary[@"road"]];
     id traffic = dictionary[@"trafficAt"];
     if ([traffic isKindOfClass:NSNumber.class] && isfinite([traffic doubleValue])) route.trafficDate = [NSDate dateWithTimeIntervalSince1970:[traffic doubleValue]];
@@ -657,7 +709,7 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     NSMutableArray<LSArchivedPlace *> *places = [NSMutableArray array];
     for (LSRouteWaypoint *waypoint in self.waypoints) {
         LSArchivedPlace *place = [LSArchivedPlace placeWithName:waypoint.name latitude:waypoint.coordinate.latitude
-                                                      longitude:waypoint.coordinate.longitude wait:waypoint.wait];
+                                                      longitude:waypoint.coordinate.longitude wait:waypoint.wait visit:waypoint.visit];
         if (place) [places addObject:place];
     }
     // The planner allows 10 stops; anything past that keeps From, the first stops and To.
@@ -693,6 +745,7 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     archive.expectedTravelTime = isfinite(self.expectedTravelTime) ? self.expectedTravelTime : 0;
     archive.recordedStartDate = self.recordedStartDate;
     archive.road = self.road.dictionaryRepresentation;
+    archive.manoeuvres = self.manoeuvres ? LSManoeuvreList(self.manoeuvres) : nil;
     archive.trafficDate = self.trafficDate;
     return archive;
 }
@@ -703,6 +756,7 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     for (LSArchivedPlace *place in archive.places) {
         NSMutableDictionary *entry = [@{@"name":place.name, @"lat":@(place.latitude), @"lon":@(place.longitude)} mutableCopy];
         if (isfinite(place.wait)) entry[@"wait"] = @(place.wait);
+        if (place.visit) entry[@"visit"] = place.visit.dictionaryRepresentation;
         [waypoints addObject:entry];
     }
     MKDirectionsTransportType transport = LSTransportTypeForArchivePath(archive.path, MKDirectionsTransportTypeWalking);
@@ -713,6 +767,7 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     if (archive.recordedStartDate) dictionary[@"start"] = @(archive.recordedStartDate.timeIntervalSince1970);
     if (archive.fromTrack) dictionary[@"track"] = @YES;
     if (archive.road) dictionary[@"road"] = archive.road;
+    if (archive.manoeuvres) dictionary[@"manoeuvres"] = archive.manoeuvres;
     if (archive.trafficDate) dictionary[@"trafficAt"] = @(archive.trafficDate.timeIntervalSince1970);
     // Legs in routeFromDictionary's form. It checks them against the path, and falls back to
     // legs that follow the route.

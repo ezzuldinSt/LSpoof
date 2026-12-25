@@ -179,6 +179,9 @@ static BOOL LSDrivesTheRoad(LSRouteLeg *leg, LSPlaybackOptions *options) {
 @property (nonatomic, strong, nullable) NSData *haltDistances;
 @property (nonatomic, strong, nullable) NSData *haltKinds;
 @property (nonatomic, strong, nullable) NSMutableData *haltWaits;
+// Seconds a halt was given by hand, NAN for the usual ones.
+@property (nonatomic, strong, nullable) NSData *haltOwnWaits;
+@property (nonatomic, strong, nullable) NSData *slowParts;
 // The options _params, the legs and the waits were worked out for.
 @property (nonatomic, strong, nullable) LSPlaybackOptions *preparedOptions;
 // The options must not be changed after they were passed once: pass a changed copy.
@@ -210,7 +213,69 @@ static BOOL LSDrivesTheRoad(LSRouteLeg *leg, LSPlaybackOptions *options) {
                               .stopDistance = _stopDistances.bytes, .stopDwell = _stopDwells.bytes, .stopCount = route.stopDistances.count,
                               .stopWait = _stopWaits.bytes};
     if (route.road) [self readRoad:route.road];
+    [self readHalts];
     return self;
+}
+
+typedef struct { double at; int kind; double own; } LSPlannedHalt;
+static int LSCompareHalts(const void *a, const void *b) {
+    double first = ((const LSPlannedHalt *)a)->at, second = ((const LSPlannedHalt *)b)->at;
+    return first < second ? -1 : first > second;
+}
+
+// Everything that can hold the car up, in order: what the map knows, and the two stops of a
+// drive-thru. The slow parts come from the same places.
+- (void)readHalts {
+    LSRoute *route = self.route;
+    double total = route.distance;
+    NSMutableData *halts = [NSMutableData data], *slow = [NSMutableData data];
+    const LSRoadMark *marks = route.road.marks.bytes;
+    for (NSUInteger index = 0; index < route.road.marks.length / sizeof *marks; index++) {
+        LSPlannedHalt halt = {marks[index].at, marks[index].kind, NAN};
+        if (halt.at > 0 && halt.at < total) [halts appendBytes:&halt length:sizeof halt];
+    }
+    const LSManoeuvre *parts = route.manoeuvres.bytes;
+    NSUInteger partCount = route.manoeuvres.length / sizeof *parts;
+    for (NSUInteger index = 0; index < partCount; index++) {
+        double wait = parts[index].place < (int)route.waypoints.count ? route.waypoints[parts[index].place].wait : NAN;
+        LSPlannedHalt speaker = {parts[index].speaker, LSMotionHaltSpeaker, wait}, window = {parts[index].window, LSMotionHaltWindow, wait};
+        if (isfinite(speaker.at)) [halts appendBytes:&speaker length:sizeof speaker];
+        if (isfinite(window.at)) [halts appendBytes:&window length:sizeof window];
+        double speed = LSManoeuvreSpeed(parts[index].kind);
+        if (isfinite(speed)) [slow appendBytes:(double[]){parts[index].start, parts[index].end, speed} length:3 * sizeof(double)];
+    }
+    NSUInteger count = halts.length / sizeof(LSPlannedHalt), slowCount = slow.length / (3 * sizeof(double));
+    LSPlannedHalt *sorted = halts.mutableBytes;
+    // Marks of the map can share a spot; mergesort keeps their order, and with it their waits.
+    if (count > 1) mergesort(sorted, count, sizeof *sorted, LSCompareHalts);
+    NSMutableData *distances = [NSMutableData dataWithLength:count * sizeof(double)], *kinds = [NSMutableData dataWithLength:count * sizeof(int)];
+    NSMutableData *own = [NSMutableData dataWithLength:count * sizeof(double)];
+    for (NSUInteger index = 0; index < count; index++) {
+        ((double *)distances.mutableBytes)[index] = sorted[index].at;
+        ((int *)kinds.mutableBytes)[index] = sorted[index].kind;
+        ((double *)own.mutableBytes)[index] = sorted[index].own;
+    }
+    self.haltDistances = distances;
+    self.haltKinds = kinds;
+    self.haltOwnWaits = own;
+    // Every place is in the list, also with a wait of 0, so its number stays the same whatever
+    // the options say.
+    self.haltWaits = [NSMutableData dataWithLength:distances.length];
+    _motion.haltDistance = distances.bytes;
+    _motion.haltWait = self.haltWaits.bytes;
+    _motion.haltCount = count;
+    // Three rows of one block: starts, ends, speeds.
+    NSMutableData *rows = [NSMutableData dataWithLength:slow.length];
+    const double *triples = slow.bytes;
+    double *values = rows.mutableBytes;
+    for (NSUInteger index = 0; index < slowCount; index++) {
+        for (NSUInteger row = 0; row < 3; row++) values[row * slowCount + index] = triples[3 * index + row];
+    }
+    self.slowParts = rows;
+    _motion.slowStart = values;
+    _motion.slowEnd = values + slowCount;
+    _motion.slowSpeed = values + 2 * slowCount;
+    _motion.slowCount = slowCount;
 }
 
 // The motion model wants sections without gaps; where nothing is known the speed is NAN.
@@ -233,22 +298,6 @@ static BOOL LSDrivesTheRoad(LSRouteLeg *leg, LSPlaybackOptions *options) {
     _motion.limitEnd = ends.bytes;
     _motion.limitSpeed = speeds.bytes;
     _motion.limitCount = ends.length / sizeof(double);
-    NSUInteger markCount = road.marks.length / sizeof(LSRoadMark);
-    const LSRoadMark *marks = road.marks.bytes;
-    NSMutableData *distances = [NSMutableData data], *kinds = [NSMutableData data];
-    for (NSUInteger index = 0; index < markCount; index++) {
-        if (!(marks[index].at > 0) || marks[index].at >= total) continue;
-        [distances appendBytes:&marks[index].at length:sizeof(double)];
-        [kinds appendBytes:&marks[index].kind length:sizeof(int)];
-    }
-    self.haltDistances = distances;
-    self.haltKinds = kinds;
-    // Every place is in the list, also with a wait of 0, so its number stays the same whatever
-    // the options say.
-    self.haltWaits = [NSMutableData dataWithLength:distances.length];
-    _motion.haltDistance = distances.bytes;
-    _motion.haltWait = self.haltWaits.bytes;
-    _motion.haltCount = distances.length / sizeof(double);
 }
 // The params for these options, with each leg's own speed and physics written into the
 // legs the motion model reads. Every estimate and the live tick go through here, so they
@@ -277,10 +326,14 @@ static BOOL LSDrivesTheRoad(LSRouteLeg *leg, LSPlaybackOptions *options) {
     params.variationSeed = (unsigned)options.variationSeed;
 
     double *waits = self.haltWaits.mutableBytes;
-    if (options.stopsAtLights && !params.useRecordedPace) {
-        LSMotionFillHalts(waits, _motion.haltCount, _motion.haltDistance, self.haltKinds.bytes, params.variationSeed);
-    } else {
-        for (size_t index = 0; index < _motion.haltCount; index++) waits[index] = 0;
+    const double *ownWaits = self.haltOwnWaits.bytes;
+    const int *haltKinds = self.haltKinds.bytes;
+    LSMotionFillHalts(waits, _motion.haltCount, _motion.haltDistance, haltKinds, params.variationSeed);
+    for (size_t index = 0; index < _motion.haltCount; index++) {
+        // A drive-thru was picked for its stops; the lights are a switch.
+        BOOL driveThru = haltKinds[index] == LSMotionHaltSpeaker || haltKinds[index] == LSMotionHaltWindow;
+        if (params.useRecordedPace || !(driveThru || options.stopsAtLights)) waits[index] = 0;
+        else if (isfinite(ownWaits[index])) waits[index] = ownWaits[index];
     }
 
     NSArray<LSRouteLeg *> *legs = self.route.legs;
@@ -334,19 +387,21 @@ static BOOL LSDrivesTheRoad(LSRouteLeg *leg, LSPlaybackOptions *options) {
     dispatch_once(&once, ^{ known = [[NSCache alloc] init]; known.countLimit = 200; });
     NSUInteger index = [self.route.legs indexOfObjectIdenticalTo:leg];
     LSMotionParams own = LSMotionParamsForLeg(&_motion, &params, index == NSNotFound ? 0 : index);
-    double waits = 0;
+    double waits = 0, streetStart = 0, streetEnd = 0;
     for (size_t halt = 0; halt < _motion.haltCount; halt++) waits += _motion.haltWait[halt];
+    // Apple's time is for the streets, not for a garage at their end.
+    [self.route getStreetStart:&streetStart end:&streetEnd ofLegAtIndex:index == NSNotFound ? 0 : index];
     // Without limits to multiply, the factor goes into the scale itself.
     double after = own.followsLimits ? 1 : factor;
     NSString *key = [NSString stringWithFormat:@"%.3f %.3f-%.3f %.1f %.4f %d%d %.2f %.2f %.3f %u %.3f %.3f %zu",
-        self.route.distance, leg.startDistance, leg.endDistance, leg.trafficTime, own.cruiseSpeed, params.smooth, own.followsLimits,
+        self.route.distance, streetStart, streetEnd, leg.trafficTime, own.cruiseSpeed, params.smooth, own.followsLimits,
         own.acceleration, own.deceleration, params.variation, params.variationSeed, waits,
         self.route.road.date.timeIntervalSince1970, _motion.limitCount];
     NSNumber *before = [known objectForKey:key];
     if (before) return before.doubleValue * after;
     // Never far over a limit, but a guessed 50 km/h may well be too slow for the road.
     double fastest = own.followsLimits ? 1.15 : 3.0;
-    double scale = LSMotionTrafficScale(&_motion, &params, leg.startDistance, leg.endDistance, leg.trafficTime, 0.12, fastest);
+    double scale = LSMotionTrafficScale(&_motion, &params, streetStart, streetEnd, leg.trafficTime, 0.12, fastest);
     [known setObject:@(scale) forKey:key];
     return scale * after;
 }
@@ -369,6 +424,15 @@ static void LSSeekState(LSMotionPlan *plan, LSMotionParams params, LSMotionState
         state->nextStop = index - 1;
         state->dwelling = true;
         state->dwellRemaining = fmin(wait, dwell);
+        state->speed = 0;
+        return;
+    }
+    for (size_t index = state->nextHalt; index > 0; index--) {
+        if (covered - route->haltDistance[index - 1] > 0.5) break;
+        if (!(route->haltWait[index - 1] > 0)) continue;
+        state->nextHalt = index;
+        state->halted = true;
+        state->haltRemaining = fmin(wait, route->haltWait[index - 1]);
         state->speed = 0;
         return;
     }
@@ -422,7 +486,8 @@ static void LSSeekState(LSMotionPlan *plan, LSMotionParams params, LSMotionState
     _options = [options copy];
     self.remainingDirty = YES;
     // Lights just turned off let the car go.
-    if (_state.halted && (!_options.stopsAtLights || (_options.recordedPace && self.route.hasTiming))) {
+    BOOL light = self.heldUpBy != LSMotionHaltSpeaker && self.heldUpBy != LSMotionHaltWindow;
+    if (_state.halted && ((light && !_options.stopsAtLights) || (_options.recordedPace && self.route.hasTiming))) {
         _state.halted = false;
         _state.haltRemaining = 0;
     }
@@ -447,6 +512,20 @@ static void LSSeekState(LSMotionPlan *plan, LSMotionParams params, LSMotionState
     return kinds && _state.nextHalt > 0 && _state.nextHalt <= self.plan->_motion.haltCount ? kinds[_state.nextHalt - 1] : LSMotionHaltLight;
 }
 - (NSTimeInterval)heldUpRemaining { return _state.halted ? _state.haltRemaining : 0.0; }
+- (nullable const LSManoeuvre *)manoeuvre {
+    LSRoute *route = self.route;
+    return LSManoeuvreAt(route.manoeuvres.bytes, route.manoeuvres.length / sizeof(LSManoeuvre), _state.covered);
+}
+- (int)visitKind {
+    const LSManoeuvre *part = [self manoeuvre];
+    return part ? part->kind : LSVisitPlain;
+}
+- (double)height { return self.route ? [LSRouteSimulator heightAt:_state.covered onRoute:self.route] : 0; }
+- (int)garageFloor { return LSGarageFloor(self.height); }
+- (double)visitAccuracy { return self.visitKind == LSVisitGarage ? LSGarageAccuracy(_state.covered) : NAN; }
++ (double)heightAt:(double)covered onRoute:(LSRoute *)route {
+    return LSManoeuvreHeight(route.manoeuvres.bytes, route.manoeuvres.length / sizeof(LSManoeuvre), covered);
+}
 - (BOOL)signalLost { return self.isSimulating && [LSRouteSimulator signalLostAt:_state.covered onRoute:self.route options:self.options]; }
 + (BOOL)signalLostAt:(double)covered onRoute:(LSRoute *)route options:(LSPlaybackOptions *)options {
     if (!options.losesSignal || (options.recordedPace && route.hasTiming)) return NO;
@@ -601,9 +680,23 @@ static void LSSeekState(LSMotionPlan *plan, LSMotionParams params, LSMotionState
     // Same points and stops, so the motion state carries over as it is. A wait changed while
     // the location stands at that stop counts from when it arrived.
     double before = _state.dwelling ? [self dwellAtCurrentStop] : 0;
+    const LSMotionRoute *old = &self.plan->_motion;
+    size_t at = _state.nextHalt - 1;
+    BOOL halted = _state.halted && _state.nextHalt > 0 && at < old->haltCount;
+    double haltAt = halted ? old->haltDistance[at] : 0, haltBefore = halted ? old->haltWait[at] : 0;
+    int haltKind = self.heldUpBy;
     self.route = route;
     self.plan = plan;
     if (_state.dwelling) _state.dwellRemaining = MAX(0, _state.dwellRemaining + [self dwellAtCurrentStop] - before);
+    if (halted) {
+        (void)LSParamsForOptions(self.options, plan);
+        const int *kinds = plan.haltKinds.bytes;
+        for (size_t index = 0; index < plan->_motion.haltCount; index++) {
+            if (kinds[index] != haltKind || fabs(plan->_motion.haltDistance[index] - haltAt) > 0.05) continue;
+            _state.haltRemaining = MAX(0, _state.haltRemaining + plan->_motion.haltWait[index] - haltBefore);
+            break;
+        }
+    }
     // What is known about the roads may be new.
     LSMotionResync(&plan->_motion, &_state);
     self.remainingDirty = YES;
@@ -706,7 +799,7 @@ static void LSSeekState(LSMotionPlan *plan, LSMotionParams params, LSMotionState
 
 static BOOL LSNeedsPlayback(LSMotionParams params, const LSMotionRoute *route) {
     // Legs at their own speeds are timed leg by leg; steady playback ends each step at a leg's end.
-    if (params.smooth || params.useRecordedPace || route->legCount || params.variation > 0 || params.followsLimits) return YES;
+    if (params.smooth || params.useRecordedPace || route->legCount || params.variation > 0 || params.followsLimits || route->slowCount) return YES;
     for (size_t index = 0; index < route->haltCount; index++) if (route->haltWait[index] > 0) return YES;
     for (size_t index = 0; index < route->stopCount; index++) if (LSMotionDwellForStop(route, &params, index) > 0) return YES;
     return NO;
@@ -751,6 +844,20 @@ static double LSRemainingFrom(const LSMotionRoute *route, LSMotionParams params,
     LSMotionReset(&state);
     LSMotionParams params = LSParamsForOptions(options, plan);
     return LSRemainingFrom(&plan->_motion, params, state);
+}
+
++ (NSTimeInterval)visitDurationForRoute:(LSRoute *)route options:(LSPlaybackOptions *)options {
+    const LSManoeuvre *parts = route.manoeuvres.bytes;
+    if (!parts || !options.isValid) return 0;
+    LSMotionPlan *plan = [[LSMotionPlan alloc] initWithRoute:route];
+    LSMotionParams params = LSParamsForOptions(options, plan);
+    NSTimeInterval sum = 0;
+    for (NSUInteger index = 0; index < route.manoeuvres.length / sizeof *parts; index++) {
+        if (parts[index].kind == LSVisitPlain) continue;
+        double seconds = LSMotionTimeBetween(&plan->_motion, &params, parts[index].start, parts[index].end, 86400, NULL);
+        if (isfinite(seconds)) sum += seconds;
+    }
+    return sum;
 }
 
 + (NSTimeInterval)remainingTimeForRoute:(LSRoute *)route options:(LSPlaybackOptions *)options

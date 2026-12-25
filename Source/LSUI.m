@@ -921,7 +921,16 @@ const CGFloat LSRadiusS = 12, LSRadiusM = 24, LSRadiusL = 32;
 BOOL LSReduceTransparency(void) { return UIAccessibilityIsReduceTransparencyEnabled(); }
 BOOL LSIncreaseContrast(void) { return UIAccessibilityDarkerSystemColorsEnabled(); }
 BOOL LSDifferentiateWithoutColor(void) { return UIAccessibilityShouldDifferentiateWithoutColor(); }
-BOOL LSLiquidGlassAvailable(void) { return NSClassFromString(@"UIGlassEffect") != Nil; }
+BOOL LSLiquidGlassAvailable(void) {
+    static BOOL available;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // In an app that opted out of the new design, as Google Maps does, iOS paints the glass solid black.
+        id optedOut = [NSBundle.mainBundle objectForInfoDictionaryKey:@"UIDesignRequiresCompatibility"];
+        available = NSClassFromString(@"UIGlassEffect") != Nil && !([optedOut respondsToSelector:@selector(boolValue)] && [optedOut boolValue]);
+    });
+    return available;
+}
 
 // The regular material keeps text on floating panels legible over busy map imagery.
 static UIBlurEffectStyle LSFallbackMaterial(BOOL highContrast) {
@@ -967,10 +976,91 @@ static UIBlurEffectStyle LSFallbackMaterial(BOOL highContrast) {
 }
 @end
 
+// Newer than the SDK this builds with, so the classes are looked up at run time.
+@protocol LSCornerClasses <NSObject>
++ (id)fixedRadius:(CGFloat)radius;
++ (id)configurationWithUniformRadius:(id)radius;
+- (void)setCornerConfiguration:(id)configuration;
+@end
+void LSSetCornerRadius(UIView *view, CGFloat radius) {
+    view.layer.cornerRadius = radius;
+    Class<LSCornerClasses> corner = NSClassFromString(@"UICornerRadius"), shape = NSClassFromString(@"UICornerConfiguration");
+    if (![(id)corner respondsToSelector:@selector(fixedRadius:)] || ![(id)shape respondsToSelector:@selector(configurationWithUniformRadius:)]
+        || ![view respondsToSelector:@selector(setCornerConfiguration:)]) return;
+    [(id<LSCornerClasses>)view setCornerConfiguration:[shape configurationWithUniformRadius:[corner fixedRadius:radius]]];
+}
+
+@interface LSMenuCatcher ()
+@property (nonatomic, weak) UIContextMenuInteraction *lsInteraction;
+@property (nonatomic, copy, nullable) dispatch_block_t lsLifted;
+@end
+@implementation LSMenuCatcher
++ (void)window:(UIWindow *)window handledEvent:(UIEvent *)event {
+    if (event.type != UIEventTypeTouches) return;
+    LSMenuCatcher *catcher = (LSMenuCatcher *)window.rootViewController.view.subviews.lastObject;
+    if (![catcher isKindOfClass:LSMenuCatcher.class] || !catcher.lsLifted) return;
+    for (UITouch *touch in [event touchesForWindow:window]) if (touch.phase != UITouchPhaseEnded && touch.phase != UITouchPhaseCancelled) return;
+    dispatch_block_t lifted = catcher.lsLifted;
+    catcher.lsLifted = nil;
+    lifted();
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)touches; (void)event;
+    [self.lsInteraction dismissMenu];
+    // Whatever became of the menu, the app is never blocked for more than one touch.
+    [self removeFromSuperview];
+}
+@end
+
+@interface LSMenuButton ()
+@property (nonatomic, strong, nullable) LSMenuCatcher *lsCatcher;
+@property (nonatomic, weak, nullable) UIWindow *lsRaised;
+@property (nonatomic) UIWindowLevel lsLevel;
+@property (nonatomic) NSUInteger lsMenuCount;
+@end
+@implementation LSMenuButton
+- (void)contextMenuInteraction:(UIContextMenuInteraction *)interaction willDisplayMenuForConfiguration:(UIContextMenuConfiguration *)configuration animator:(id<UIContextMenuInteractionAnimating>)animator {
+    [super contextMenuInteraction:interaction willDisplayMenuForConfiguration:configuration animator:animator];
+    UIView *root = self.window.rootViewController.view;
+    if (!root) return;
+    [self.lsCatcher removeFromSuperview];
+    LSMenuCatcher *catcher = [[LSMenuCatcher alloc] initWithFrame:root.bounds];
+    catcher.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    catcher.lsInteraction = interaction;
+    [root addSubview:catcher];
+    self.lsCatcher = catcher;
+    self.lsMenuCount++;
+    // Not under the finger that opened the menu: iOS would take the item below it as chosen.
+    __weak typeof(self) weakSelf = self;
+    catcher.lsLifted = ^{ [weakSelf lsRaiseWindow]; };
+}
+- (void)lsRaiseWindow {
+    UIWindow *window = self.window;
+    // Opened again while it was still closing, it is in front already.
+    if (!window || self.lsRaised == window) return;
+    self.lsRaised = window;
+    self.lsLevel = window.windowLevel;
+    window.windowLevel = MAX(window.windowLevel, UIWindowLevelStatusBar - 1);
+}
+- (void)lsLowerWindow {
+    self.lsRaised.windowLevel = self.lsLevel;
+    self.lsRaised = nil;
+}
+- (void)contextMenuInteraction:(UIContextMenuInteraction *)interaction willEndForConfiguration:(UIContextMenuConfiguration *)configuration animator:(id<UIContextMenuInteractionAnimating>)animator {
+    [super contextMenuInteraction:interaction willEndForConfiguration:configuration animator:animator];
+    [self.lsCatcher removeFromSuperview];
+    self.lsCatcher = nil;
+    if (!animator) { [self lsLowerWindow]; return; }
+    NSUInteger count = self.lsMenuCount;
+    // Not before the menu is gone, or it would drop behind another window on its way.
+    [animator addCompletion:^{ if (self.lsMenuCount == count) [self lsLowerWindow]; }];
+}
+@end
+
 UIVisualEffectView *LSGlassView(CGFloat cornerRadius, BOOL interactive) {
     UIVisualEffect *effect = nil;
     // UIGlassEffect is newer than the SDK this builds with, so it is looked up at run time.
-    Class glass = NSClassFromString(@"UIGlassEffect");
+    Class glass = LSLiquidGlassAvailable() ? NSClassFromString(@"UIGlassEffect") : Nil;
     if (glass && [glass isSubclassOfClass:UIVisualEffect.class]) {
         effect = [[glass alloc] init];
         if (interactive) {
@@ -981,7 +1071,7 @@ UIVisualEffectView *LSGlassView(CGFloat cornerRadius, BOOL interactive) {
     if (!effect) effect = [UIBlurEffect effectWithStyle:LSFallbackMaterial(LSIncreaseContrast())];
     LSGlassEffectView *view = [[LSGlassEffectView alloc] initWithEffect:effect];
     view.translatesAutoresizingMaskIntoConstraints = NO;
-    view.layer.cornerRadius = cornerRadius;
+    LSSetCornerRadius(view, cornerRadius);
     view.layer.cornerCurve = kCACornerCurveContinuous;
     view.clipsToBounds = YES;
     view.lsDrawsEdge = !systemGlass;
@@ -1002,7 +1092,7 @@ UIVisualEffectView *LSGlassView(CGFloat cornerRadius, BOOL interactive) {
     CGFloat half = MIN(self.bounds.size.width, self.bounds.size.height) / 2;
     CGFloat radius = self.lsCapsule ? half : MIN(self.lsCornerRadius, half);
     UIView *glass = self.lsGlass;
-    if (self.lsCapsule && fabs(glass.layer.cornerRadius - radius) > 0.25) glass.layer.cornerRadius = radius;
+    if (self.lsCapsule && fabs(glass.layer.cornerRadius - radius) > 0.25) LSSetCornerRadius(glass, radius);
     self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:radius].CGPath;
 }
 @end
@@ -1187,7 +1277,7 @@ static void LSHideToast(LSToastView *toast, BOOL quick);
     [super layoutSubviews];
     CGSize size = self.bounds.size;
     CGFloat radius = MIN(size.height / 2, 26);
-    self.lsGlass.layer.cornerRadius = radius;
+    if (fabs(self.lsGlass.layer.cornerRadius - radius) > 0.25) LSSetCornerRadius(self.lsGlass, radius);
     self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:radius].CGPath;
     CAShapeLayer *countdown = self.lsCountdown;
     if (countdown) {

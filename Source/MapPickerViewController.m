@@ -1,5 +1,6 @@
 #import "MapPickerViewController+Private.h"
 #import "LocationSpoofer.h"
+#import "LSSteering.h"
 #import "PersistenceManager.h"
 #import "LSPlaceSearchController.h"
 #import "LSSettingsViewController.h"
@@ -463,6 +464,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
 @property (nonatomic, copy) NSString *appliedName;
 @property (nonatomic) CLLocationCoordinate2D appliedNameCoordinate;
 @property (nonatomic, copy) NSString *footerKey;
+@property (nonatomic, strong) UIButton *joystickButton;
 @property (nonatomic) NSInteger statusMode;
 @property (nonatomic) BOOL locationHintDone;
 @property (nonatomic) BOOL didInitialMapFit;
@@ -877,7 +879,10 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     [self.offButton addTarget:self action:@selector(turnOff) forControlEvents:UIControlEventTouchUpInside];
     // Footer buttons keep the system capsule shape (Liquid Glass buttons are capsules); the
     // footer's corner is the 26 pt capsule radius plus its 12 pt inset, so the shapes nest.
-    self.playbackRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.holdButton, self.offButton]];
+    self.joystickButton = LSButton(@"Joystick", @"gamecontroller.fill", NO);
+    self.joystickButton.accessibilityHint = @"Closes LSpoof and shows a stick that moves the location by hand.";
+    [self.joystickButton addTarget:self action:@selector(openJoystick) forControlEvents:UIControlEventTouchUpInside];
+    self.playbackRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.holdButton, self.joystickButton, self.offButton]];
     self.playbackRow.distribution = UIStackViewDistributionFillEqually;
     self.playbackRow.spacing = 10;
     self.scheduleButton = LSPlainIconButton(@"clock", @"Schedule", LSAccentTextColor(), UIColor.tertiarySystemFillColor);
@@ -1939,6 +1944,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     BOOL animated = self.view.window != nil;
     BOOL saved = self.tab == LSPickerTabSaved, off = mode == LSSessionModeOff;
     LSSetHidden(self.holdButton, !moving, animated);
+    LSSetHidden(self.joystickButton, mode != LSSessionModeStatic, animated);
     LSSetHidden(self.offButton, off, animated);
     LSSetHidden(self.playbackRow, off, animated);
     LSSetHidden(self.footerPrimaryRow, saved, animated);
@@ -2012,6 +2018,11 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     [self refreshSession];
 }
 - (void)routeControlTapped { if (!self.holdButton.showsMenuAsPrimaryAction) [self holdHere]; }
+- (void)openJoystick {
+    [LSSteering.shared open];
+    LSHapticSelection();
+    [self dismissPicker];
+}
 - (void)holdHere {
     [LSSessionController.shared stopAndHold];
     [self refreshSession];

@@ -148,6 +148,15 @@ static double LSSectionSpeed(const LSMotionRoute *route, const LSMotionParams *l
     return LSClamp(speed, kLSMinimumSpeed, kLSMaximumSpeed);
 }
 
+// The most to go at a distance along the path. There are only ever a few slow parts.
+static double LSSlowSpeed(const LSMotionRoute *route, double covered) {
+    for (size_t index = 0; index < route->slowCount; index++) {
+        if (covered < route->slowStart[index]) break;
+        if (covered < route->slowEnd[index] && route->slowSpeed[index] > 0.0) return route->slowSpeed[index];
+    }
+    return INFINITY;
+}
+
 static void LSAdvanceLimit(const LSMotionRoute *route, LSMotionState *state) {
     while (state->limit + 1 < route->limitCount && route->limitEnd[state->limit] <= state->covered) state->limit++;
 }
@@ -187,10 +196,14 @@ double LSMotionDwellForStop(const LSMotionRoute *route, const LSMotionParams *pa
 
 double LSMotionCruise(const LSMotionRoute *route, const LSMotionParams *params, const LSMotionState *state) {
     LSMotionParams leg = LSMotionParamsForLeg(route, params, state->leg);
-    double cruise = LSSectionSpeed(route, &leg, state->limit);
+    double cruise = LSSectionSpeed(route, &leg, state->limit), slow = LSSlowSpeed(route, state->covered);
     if (!params->useRecordedPace && params->variation > 0.0) {
-        cruise *= 1.0 + fmin(params->variation, 0.5) * LSMotionVariationAt(state->covered, leg.variationLength, params->variationSeed);
+        double amount = fmin(params->variation, 0.5), drift = LSMotionVariationAt(state->covered, leg.variationLength, params->variationSeed);
+        cruise *= 1.0 + amount * drift;
+        // Creeping varies as well, but never above what is the most there.
+        slow *= 1.0 - amount * (0.5 - 0.5 * drift);
     }
+    cruise = fmin(cruise, slow);
     if (params->useRecordedPace && route->recordedSpeed && route->count >= 2) {
         size_t index = state->segment < route->count ? state->segment : route->count - 1;
         if (index == 0) index = 1;
@@ -239,6 +252,12 @@ static double LSBrakingLimit(const LSMotionRoute *route, const LSMotionParams *b
             double next = LSSectionSpeed(route, params, section + 1);
             if (next < cruise) limit = fmin(limit, sqrt(next * next + 2.0 * braking * distance));
         }
+    }
+    for (size_t index = 0; index < route->slowCount && !params->useRecordedPace; index++) {
+        double distance = route->slowStart[index] - state->covered, next = route->slowSpeed[index];
+        if (distance > horizon) break;
+        if (distance < 0.0 || !(next > 0.0) || next >= cruise) continue;
+        limit = fmin(limit, sqrt(next * next + 2.0 * braking * distance));
     }
     for (size_t index = state->nextHalt; index < route->haltCount; index++) {
         double distance = route->haltDistance[index] - state->covered;
@@ -344,6 +363,15 @@ double LSMotionStep(const LSMotionRoute *route, const LSMotionParams *params, LS
                 next = sectionEnd;
             }
         }
+        if (!params->smooth && state->speed > 0.0) {
+            // Slow parts begin and end on the spot as well.
+            for (size_t index = 0; index < route->slowCount; index++) {
+                double edge = route->slowStart[index] > state->covered ? route->slowStart[index] : route->slowEnd[index];
+                if (edge <= state->covered || next <= edge) continue;
+                step = (edge - state->covered) / state->speed;
+                next = edge;
+            }
+        }
         bool halted = false;
         if (route->legs && state->leg + 1 < route->legCount) {
             double legEnd = route->legs[state->leg].end;
@@ -436,6 +464,8 @@ void LSMotionFillHalts(double *waits, size_t count, const double *distances, con
             case LSMotionHaltLight: waits[index] = chance < 0.45 ? 4.0 + 41.0 * share : 0.0; break;
             case LSMotionHaltStopSign: waits[index] = 1.5 + 3.0 * share; break;
             case LSMotionHaltGate: waits[index] = 30.0 + 45.0 * share; break;
+            case LSMotionHaltSpeaker:
+            case LSMotionHaltWindow: waits[index] = 60.0 + 60.0 * share; break;
             default: waits[index] = 0.0; break;
         }
     }

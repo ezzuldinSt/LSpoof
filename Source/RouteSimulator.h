@@ -94,12 +94,19 @@ typedef NS_ENUM(NSInteger, LSAccelerationProfile) {
 @property (nonatomic, readonly) BOOL isPaused;
 @property (nonatomic, readonly) BOOL isWaitingAtStop;
 @property (nonatomic, readonly) NSTimeInterval waitRemaining;
-// Held up on the road: at a red light, a stop sign or a gate (an LSMotionHaltKind).
+// Held up on the road: at a red light, a stop sign, a gate or in a drive-thru (an LSMotionHaltKind).
 @property (nonatomic, readonly) BOOL isHeldUp;
 @property (nonatomic, readonly) int heldUpBy;
 @property (nonatomic, readonly) NSTimeInterval heldUpRemaining;
 // Inside a tunnel, with losesSignal on: the app gets no positions.
 @property (nonatomic, readonly) BOOL signalLost;
+// What is driven off the streets right now: an LSVisitKind, LSVisitPlain on the street. The floor
+// of a garage, from 1; the meters above the street; and how good a position is there, in meters,
+// NAN where it is as good as anywhere.
+@property (nonatomic, readonly) int visitKind;
+@property (nonatomic, readonly) int garageFloor;
+@property (nonatomic, readonly) double height;
+@property (nonatomic, readonly) double visitAccuracy;
 // The current leg plays at the speed of the road. The limit there in km/h, before limitFactor,
 // and whether it is posted; NAN where it is not known, and the leg then plays at setSpeedKmh.
 @property (nonatomic, readonly) BOOL currentLegFollowsLimits;
@@ -126,7 +133,7 @@ typedef NS_ENUM(NSInteger, LSAccelerationProfile) {
 // carries on from where playback is. NO when nothing plays or the path differs.
 - (BOOL)replaceRouteKeepingProgress:(LSRoute *)route;
 // Starts part-way, `covered` meters along, as a relaunch resumes a route. With wait > 0 and a
-// stop at that spot, it first waits there for the rest of its time. NO when nothing is left.
+// stop, a light or a drive-thru's window at that spot, it first waits there for the rest of its time. NO when nothing is left.
 - (BOOL)startWithRoute:(LSRoute *)route covered:(double)covered waitRemaining:(NSTimeInterval)wait;
 - (void)pause;
 - (void)resume;
@@ -136,9 +143,13 @@ typedef NS_ENUM(NSInteger, LSAccelerationProfile) {
 
 // Whether the app would get no position at this place, meters along the route.
 + (BOOL)signalLostAt:(double)covered onRoute:(LSRoute *)route options:(LSPlaybackOptions *)options;
+// Meters above the street there, on the ramps of a garage.
++ (double)heightAt:(double)covered onRoute:(LSRoute *)route;
 + (double)speedMetersPerSecondForMode:(LSTransportMode)mode customSpeedKmh:(double)customSpeedKmh;
 + (double)horizontalAccuracyForMode:(LSTransportMode)mode;
 + (NSTimeInterval)estimatedDurationForRoute:(LSRoute *)route options:(LSPlaybackOptions *)options;
+// Seconds of that spent off the streets: in garages, and in drive-thrus with their stops.
++ (NSTimeInterval)visitDurationForRoute:(LSRoute *)route options:(LSPlaybackOptions *)options;
 // Seconds left from `covered` meters along, including the rest of a wait there.
 + (NSTimeInterval)remainingTimeForRoute:(LSRoute *)route options:(LSPlaybackOptions *)options
                                 covered:(double)covered waitRemaining:(NSTimeInterval)wait;
