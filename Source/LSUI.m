@@ -1404,6 +1404,12 @@ static void LSPresentToast(UIView *host, BOOL bottom, UIView *aboveView, NSStrin
         [toast.widthAnchor constraintLessThanOrEqualToAnchor:host.widthAnchor constant:-32],
         [toast.widthAnchor constraintLessThanOrEqualToConstant:560]
     ]];
+    // As wide as the text on one line, as far as there is room. A stack view keeps a text beside
+    // a button to half its width (UISV-text-width-disambiguation, priority 950), which squeezed
+    // the message into a column no wider than the button; this has to outrank that.
+    NSLayoutConstraint *oneLine = [label.widthAnchor constraintEqualToConstant:ceil([label sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)].width)];
+    oneLine.priority = 960;
+    [constraints addObject:oneLine];
     if (above) [constraints addObject:[toast.bottomAnchor constraintEqualToAnchor:aboveView.topAnchor constant:-12]];
     else if (bottom) [constraints addObject:[toast.bottomAnchor constraintEqualToAnchor:host.safeAreaLayoutGuide.bottomAnchor constant:-12]];
     else [constraints addObject:[toast.topAnchor constraintEqualToAnchor:host.safeAreaLayoutGuide.topAnchor constant:8]];

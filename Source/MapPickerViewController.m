@@ -509,7 +509,6 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     self.selectedCoordinate = kCLLocationCoordinate2DInvalid;
     self.selectedName = @"Selected location";
     self.lookedAt = kCLLocationCoordinate2DInvalid;
-    self.selectedCoordinate = kCLLocationCoordinate2DInvalid;
     self.tab = LSPickerTabLocation;
     self.previousMode = LSSessionController.shared.snapshot.mode;
     PersistenceManager *store = PersistenceManager.shared;
@@ -1544,7 +1543,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     BOOL plays = mode == LSSessionModeMoving || mode == LSSessionModePaused;
     if (plays && previous == LSSessionModeStatic && self.hasSelection && self.placeApplied) {
         self.hasSelection = NO;
-        // The Coordinates screen then starts empty, not in the ocean at 0, 0.
+        // The Coordinates screen then starts empty, not at the spot from before.
         self.selectedCoordinate = kCLLocationCoordinate2DInvalid;
         if (self.pin) [self.mapView removeAnnotation:self.pin];
         self.pin = nil;

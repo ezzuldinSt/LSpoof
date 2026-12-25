@@ -1901,8 +1901,10 @@ static NSString *LSRowSizeKey(LSSearchRow *row) {
     [self.view endEditing:YES];
     LSCoordinateEntryController *entry = [[LSCoordinateEntryController alloc] init];
     // A pair typed into search carries over so it can be fine-tuned.
-    BOOL typed = self.smartRow.kind == LSRowPlace && CLLocationCoordinate2DIsValid(self.smartRow.coordinate);
-    entry.initialCoordinate = typed ? self.smartRow.coordinate : self.initialCoordinate;
+    // Asked of no row at all, kind and coordinate read as a place at 0, 0 in the Atlantic.
+    LSSearchRow *row = self.smartRow;
+    BOOL typed = row && row.kind == LSRowPlace && CLLocationCoordinate2DIsValid(row.coordinate);
+    entry.initialCoordinate = typed ? row.coordinate : self.initialCoordinate;
     __weak typeof(self) weakSelf = self;
     entry.didChoose = ^(CLLocationCoordinate2D coordinate) { [weakSelf choose:coordinate name:@"Selected coordinates"]; };
     // Called instead of didChoose; keeps a name the entry screen found for the spot.
