@@ -660,6 +660,10 @@ The release build is `.theos/obj/LocationSpoofer.dylib` (optimized, stripped and
 
 </details>
 
+## 📮 Contact
+
+For bugs and ideas, open an [issue](https://github.com/ezzuldinSt/LSpoof/issues). For anything else, also if you run one of the map servers LSpoof asks, write to [lspoof@tingmail.xyz](mailto:lspoof@tingmail.xyz).
+
 <br>
 
 <div align="center">
