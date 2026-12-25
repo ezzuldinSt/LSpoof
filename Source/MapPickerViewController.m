@@ -5,6 +5,8 @@
 #import "LSSettingsViewController.h"
 #import "LSCoordinateEntryController.h"
 #import "LSScheduler.h"
+#import "LSRecorder.h"
+#import "LSRoads.h"
 #import "LSScheduleViewController.h"
 #import "LSUnits.h"
 
@@ -518,6 +520,8 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(sceneDeactivated:) name:UISceneWillDeactivateNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(sceneActivated:) name:UISceneDidActivateNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(scheduleChanged:) name:LSSchedulerDidChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(recorderChanged:) name:LSRecorderDidChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(roadsChanged:) name:LSRoadsDidChangeNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(differentiateWithoutColorChanged:) name:UIAccessibilityShouldDifferentiateWithoutColorDidChangeNotification object:nil];
     [self updateScheduleBanner];
 }
@@ -533,6 +537,15 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     [self refreshSession];
     [self updateRealLocation];
     [self showScheduleNotice];
+    [self updateRecordCard];
+    // Stopped from the floating button: the name comes next.
+    if (LSRecorder.shared.wantsFinishing) {
+        [self showTab:LSPickerTabRoute animated:NO];
+        [self finishRecording];
+    } else if (LSRecorder.shared.startFailure) {
+        [self showMessage:LSRecorder.shared.startFailure symbol:@"exclamationmark.triangle.fill"];
+        LSRecorder.shared.startFailure = nil;
+    }
 }
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
@@ -588,6 +601,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     (void)note;
     if (!self.closed && self.view.window) { [self refreshSession]; [self updateRealLocation]; [self updateScheduleBanner]; [self showScheduleNotice]; }
 }
+- (void)recorderChanged:(NSNotification *)note { (void)note; if (!self.closed) [self updateRecordCard]; }
 - (void)sceneDeactivated:(NSNotification *)note { if (note.object == self.view.window.windowScene) [self backgrounded:note]; }
 - (void)sceneActivated:(NSNotification *)note { if (note.object == self.view.window.windowScene) [self activated:note]; }
 - (void)contentSizeChanged:(NSNotification *)note {
@@ -2201,8 +2215,9 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
         LSPlaybackOptions *options = [self draftOptions];
         controller.subject = [NSString stringWithFormat:@"Play the route “%@”", route.name];
         controller.subjectIsRoute = YES;
+        __weak typeof(self) weakSelf = self;
         controller.schedule = ^BOOL(NSDate *start, NSDate *end, BOOL daily) {
-            return [LSScheduler.shared scheduleRoute:route options:options name:route.name start:start end:end repeatsDaily:daily];
+            return [LSScheduler.shared scheduleRoute:[weakSelf currentVersionOfRoute:route] ?: route options:options name:route.name start:start end:end repeatsDaily:daily];
         };
     } else if (self.tab == LSPickerTabLocation && self.hasSelection) {
         CLLocationCoordinate2D coordinate = self.selectedCoordinate;

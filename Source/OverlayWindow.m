@@ -1,4 +1,6 @@
 #import "OverlayWindow.h"
+#import "LSRecorder.h"
+#import "LSRoads.h"
 #import "MapPickerViewController.h"
 #import "LSHooking.h"
 #import "PersistenceManager.h"
@@ -113,6 +115,7 @@ static BOOL LSOpenerRouteComplete(void) {
 static NSString *LSOpenerSpeedText(void) {
     LSRouteSimulator *engine = LSRouteSimulator.shared;
     LSPlaybackOptions *options = engine.options;
+    if (engine.currentLegFollowsRoad) return LSRoadSpeedText(engine, NO);
     return options.recordedPace && engine.route.hasTiming
         ? [NSString stringWithFormat:@"Recorded pace ×%@", LSFormatDecimal(options.paceMultiplier, 2)]
         : LSSpeedText(engine.setSpeedKmh);
@@ -143,10 +146,12 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithObject:spoken ? LSOpenerAnnouncement(mode) : LSSessionTitle(mode)];
     if (mode == LSSessionModeMoving || mode == LSSessionModePaused) {
         NSString *percent = [NSString stringWithFormat:spoken ? @"%.0f percent done" : @"%.0f%%", floor(LSOpenerRouteProgress() * 100)];
-        if (mode == LSSessionModeMoving && engine.isWaitingAtStop) {
-            parts[0] = @"Waiting at a stop";
+        BOOL held = engine.isHeldUp;
+        if (engine.signalLost) [parts insertObject:@"No signal in the tunnel" atIndex:1];
+        if (mode == LSSessionModeMoving && (engine.isWaitingAtStop || held)) {
+            parts[0] = held ? LSHaltName(engine.heldUpBy) : @"Waiting at a stop";
             [parts addObject:percent];
-            double wait = engine.waitRemaining;
+            double wait = held ? engine.heldUpRemaining : engine.waitRemaining;
             if (isfinite(wait) && wait > 0) {
                 NSString *rest = wait < 60 ? [NSString stringWithFormat:spoken ? @"%.0f seconds" : @"%.0f s", ceil(wait)] : LSOpenerDuration(wait, spoken);
                 if (rest) [parts addObject:[NSString stringWithFormat:@"moving on in %@", rest]];
@@ -1282,6 +1287,14 @@ static UIBezierPath *LSHintBubblePath(CGRect body, CGFloat r, BOOL tailOnRight, 
         [first addObject:tuck];
         [sections addObject:section(@"", first)];
     }
+    // Recording the real route goes on beside whatever is applied (#34).
+    LSRecorder *recorder = LSRecorder.shared;
+    BOOL recording = recorder.state == LSRecorderStateRecording, unsaved = recorder.state == LSRecorderStateStopped;
+    UIAction *record = [UIAction actionWithTitle:recording ? @"Stop recording" : (unsaved ? @"Save the recording…" : @"Start recording")
+                                           image:[UIImage systemImageNamed:recording ? @"stop.circle" : @"record.circle"] identifier:nil
+                                         handler:^(__unused UIAction *action) { [weakSelf toggleRecording]; }];
+    record.subtitle = recording || unsaved ? [NSString stringWithFormat:@"%@ so far", LSDistanceText(recorder.distance, NO)] : @"Your real route, to save or replay";
+    [sections addObject:section(@"", @[record])];
     if (mode != LSSessionModeOff) {
         UIAction *off = [UIAction actionWithTitle:@"Turn off" image:[UIImage systemImageNamed:@"power"] identifier:nil handler:^(__unused UIAction *action) { [weakSelf turnOff]; }];
         off.attributes = UIMenuElementAttributesDestructive;
@@ -1316,6 +1329,28 @@ static UIBezierPath *LSHintBubblePath(CGRect body, CGFloat r, BOOL tailOnRight, 
         LSOpenerAnnounce(direction > 0 ? @"Already at the fastest speed" : @"Already at the slowest speed");
     }
     [self refreshVisibleMenu];
+}
+- (void)toggleRecording {
+    LSRecorder *recorder = LSRecorder.shared;
+    if (recorder.state == LSRecorderStateIdle) {
+        NSString *reason = nil;
+        if ([recorder startWithReason:&reason]) {
+            LSHapticSuccess();
+            LSOpenerAnnounce(@"Recording started");
+            return;
+        }
+        LSHapticError();
+        LSOpenerAnnounce(reason ?: @"Couldn't start recording");
+        // The picker says it on the screen as well.
+        recorder.startFailure = reason;
+        if (self.openPicker) self.openPicker();
+        return;
+    }
+    [recorder stop];
+    LSHapticSuccess();
+    if (recorder.state == LSRecorderStateIdle) { LSOpenerAnnounce(@"Nothing was recorded"); return; }
+    recorder.wantsFinishing = YES;
+    if (self.openPicker) self.openPicker();
 }
 - (void)stopAndHold {
     [LSSessionController.shared stopAndHold];
@@ -1358,6 +1393,9 @@ static UIBezierPath *LSHintBubblePath(CGRect body, CGFloat r, BOOL tailOnRight, 
         add(@"Resume route", @"play.fill", ^{ [weakSelf resumeStoppedRoute]; });
     }
     if (mode != LSSessionModeOff) add(@"Turn off", @"power", ^{ [weakSelf turnOff]; });
+    LSRecorderState recorder = LSRecorder.shared.state;
+    add(recorder == LSRecorderStateIdle ? @"Start recording" : (recorder == LSRecorderStateRecording ? @"Stop recording" : @"Save the recording"),
+        @"record.circle", ^{ [weakSelf toggleRecording]; });
     BOOL right = self.right;
     add(right ? @"Move to the left side" : @"Move to the right side", right ? @"arrow.left" : @"arrow.right", ^{ [weakSelf moveToRight:!right]; });
     add(@"Move up", @"arrow.up", ^{ [weakSelf moveVertically:-1]; });

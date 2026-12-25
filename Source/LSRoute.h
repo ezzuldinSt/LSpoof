@@ -2,6 +2,7 @@
 #import <CoreLocation/CoreLocation.h>
 #import <MapKit/MapKit.h>
 #import "LSRouteArchive.h"
+#import "LSRoadData.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -51,6 +52,8 @@ FOUNDATION_EXPORT MKDirectionsTransportType LSTransportTypeForArchivePath(NSStri
 @property (nonatomic, readonly) double startDistance;
 @property (nonatomic, readonly) double endDistance;
 @property (nonatomic, readonly) NSTimeInterval expectedTravelTime;
+// Seconds Apple Maps gives for the leg with the traffic of LSRoute.trafficDate, or NAN.
+@property (nonatomic, readonly) NSTimeInterval trafficTime;
 @end
 
 // An immutable path to play back. Built from MapKit directions (one leg per pair of
@@ -83,6 +86,9 @@ FOUNDATION_EXPORT MKDirectionsTransportType LSTransportTypeForArchivePath(NSStri
 // Read from a GPX, TCX or FIT file rather than built from directions.
 @property (nonatomic, readonly) BOOL fromTrack;
 @property (nonatomic, readonly) MKPolyline *polyline;
+// Limits, lights, signs and tunnels along the driving legs (#34), or nil until they were looked up.
+@property (nonatomic, readonly, nullable) LSRoadData *road;
+@property (nonatomic, readonly, nullable) NSDate *trafficDate;
 
 // Every leg follows the first leg's path type and plays at the route speed.
 + (nullable instancetype)routeWithLegs:(NSArray<MKRoute *> *)legs waypoints:(NSArray<LSRouteWaypoint *> *)waypoints;
@@ -120,6 +126,11 @@ FOUNDATION_EXPORT MKDirectionsTransportType LSTransportTypeForArchivePath(NSStri
 - (nullable instancetype)routeWithLegSpeeds:(NSArray<NSNumber *> *)speeds;
 // The same path with other waits: one per waypoint, seconds or NAN (see LSRouteWaypoint.wait).
 - (nullable instancetype)routeWithWaits:(NSArray<NSNumber *> *)waits;
+// The points of a leg (CLLocationCoordinate2D), nil for a track.
+- (nullable NSData *)coordinatesForLegAtIndex:(NSUInteger)index;
+// The same path with what is known about its roads, and with the traffic: seconds or NAN per leg.
+- (instancetype)routeWithRoad:(nullable LSRoadData *)road;
+- (nullable instancetype)routeWithTrafficTimes:(NSArray<NSNumber *> *)times date:(NSDate *)date;
 // The wait of its own the stop at an index of stopDistances has, or NAN.
 - (double)ownWaitAtStopIndex:(NSUInteger)index;
 // Same points and stops, so playback can carry over from one route to the other.

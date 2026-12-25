@@ -130,7 +130,34 @@ LSMotionParams LSMotionParamsForLeg(const LSMotionRoute *route, const LSMotionPa
     if (leg->lateralAcceleration > 0.0) result.lateralAcceleration = leg->lateralAcceleration;
     if (leg->minimumCornerSpeed > 0.0) result.minimumCornerSpeed = leg->minimumCornerSpeed;
     if (leg->variationLength > 0.0) result.variationLength = leg->variationLength;
+    result.followsLimits = leg->followsLimits;
+    if (leg->trafficScale > 0.0) result.trafficScale = leg->trafficScale;
     return result;
+}
+
+// What a leg aims for on a section of road, before the drift. leg are the leg's own params.
+static double LSSectionSpeed(const LSMotionRoute *route, const LSMotionParams *leg, size_t section) {
+    double speed = isfinite(leg->cruiseSpeed) ? leg->cruiseSpeed : kLSMinimumSpeed;
+    if (leg->followsLimits && section < route->limitCount) {
+        double road = route->limitSpeed[section];
+        if (isfinite(road) && road > 0.0) speed = road;
+        // Also where the speed of the road is not known: who drives fast does so everywhere.
+        if (leg->limitFactor > 0.0) speed *= leg->limitFactor;
+    }
+    if (leg->trafficScale > 0.0 && isfinite(leg->trafficScale)) speed *= leg->trafficScale;
+    return LSClamp(speed, kLSMinimumSpeed, kLSMaximumSpeed);
+}
+
+static void LSAdvanceLimit(const LSMotionRoute *route, LSMotionState *state) {
+    while (state->limit + 1 < route->limitCount && route->limitEnd[state->limit] <= state->covered) state->limit++;
+}
+
+void LSMotionResync(const LSMotionRoute *route, LSMotionState *state) {
+    if (!route || !state) return;
+    state->limit = 0;
+    LSAdvanceLimit(route, state);
+    state->nextHalt = 0;
+    while (state->nextHalt < route->haltCount && route->haltDistance[state->nextHalt] <= state->covered + 1e-6) state->nextHalt++;
 }
 
 void LSMotionSeek(const LSMotionRoute *route, LSMotionState *state, double covered) {
@@ -142,6 +169,7 @@ void LSMotionSeek(const LSMotionRoute *route, LSMotionState *state, double cover
     while (state->segment + 1 < route->count && route->cumulative[state->segment] <= state->covered) state->segment++;
     while (state->nextStop < route->stopCount && route->stopDistance[state->nextStop] <= state->covered) state->nextStop++;
     LSAdvanceLeg(route, state);
+    LSMotionResync(route, state);
     state->finished = state->covered >= total;
 }
 
@@ -159,7 +187,7 @@ double LSMotionDwellForStop(const LSMotionRoute *route, const LSMotionParams *pa
 
 double LSMotionCruise(const LSMotionRoute *route, const LSMotionParams *params, const LSMotionState *state) {
     LSMotionParams leg = LSMotionParamsForLeg(route, params, state->leg);
-    double cruise = isfinite(leg.cruiseSpeed) ? leg.cruiseSpeed : kLSMinimumSpeed;
+    double cruise = LSSectionSpeed(route, &leg, state->limit);
     if (!params->useRecordedPace && params->variation > 0.0) {
         cruise *= 1.0 + fmin(params->variation, 0.5) * LSMotionVariationAt(state->covered, leg.variationLength, params->variationSeed);
     }
@@ -194,10 +222,30 @@ static double LSBrakingLimit(const LSMotionRoute *route, const LSMotionParams *b
             }
             if (params->useRecordedPace) continue;
             // A slower leg is reached at its own speed instead of being braked into.
-            double next = LSMotionParamsForLeg(route, base, index + 1).cruiseSpeed;
-            next = LSClamp(isfinite(next) ? next : kLSMinimumSpeed, kLSMinimumSpeed, kLSMaximumSpeed);
+            LSMotionParams nextLeg = LSMotionParamsForLeg(route, base, index + 1);
+            size_t section = state->limit;
+            while (section + 1 < route->limitCount && route->limitEnd[section] <= route->legs[index].end) section++;
+            double next = LSSectionSpeed(route, &nextLeg, section);
             if (next < cruise) limit = fmin(limit, sqrt(next * next + 2.0 * braking * distance));
         }
+    }
+    if (params->followsLimits && !params->useRecordedPace) {
+        // Slower road ahead on this leg: down to its speed where it begins, not after it.
+        double legEnd = route->legs && state->leg + 1 < route->legCount ? route->legs[state->leg].end : INFINITY;
+        for (size_t section = state->limit; section + 1 < route->limitCount; section++) {
+            double distance = route->limitEnd[section] - state->covered;
+            if (distance > horizon || route->limitEnd[section] >= legEnd) break;
+            if (distance < 0.0) continue;
+            double next = LSSectionSpeed(route, params, section + 1);
+            if (next < cruise) limit = fmin(limit, sqrt(next * next + 2.0 * braking * distance));
+        }
+    }
+    for (size_t index = state->nextHalt; index < route->haltCount; index++) {
+        double distance = route->haltDistance[index] - state->covered;
+        if (distance > horizon) break;
+        if (distance < 0.0 || !(route->haltWait[index] > 0.0)) continue;
+        limit = fmin(limit, sqrt(2.0 * braking * distance));
+        break;
     }
     double toEnd = LSMotionTotal(route) - state->covered;
     if (toEnd <= horizon) limit = fmin(limit, sqrt(2.0 * braking * fmax(0.0, toEnd)));
@@ -242,9 +290,23 @@ double LSMotionStep(const LSMotionRoute *route, const LSMotionParams *params, LS
             }
             continue;
         }
+        if (state->halted) {
+            double used = fmin(remaining, state->haltRemaining);
+            state->haltRemaining -= used;
+            remaining -= used;
+            state->speed = 0.0;
+            if (state->haltRemaining <= 1e-9) {
+                state->halted = false;
+                state->haltRemaining = 0.0;
+            }
+            continue;
+        }
         // Passing a stop with no wait leaves it behind.
         while (state->nextStop < route->stopCount && route->stopDistance[state->nextStop] < state->covered - 1e-9) state->nextStop++;
+        while (state->nextHalt < route->haltCount && (route->haltDistance[state->nextHalt] < state->covered - 1e-9 ||
+               (!(route->haltWait[state->nextHalt] > 0.0) && route->haltDistance[state->nextHalt] <= state->covered))) state->nextHalt++;
         LSAdvanceLeg(route, state);
+        LSAdvanceLimit(route, state);
         LSMotionParams leg = LSMotionParamsForLeg(route, params, state->leg);
         double acceleration = leg.acceleration > 0.0 ? leg.acceleration : 1.0;
         double deceleration = leg.deceleration > 0.0 ? leg.deceleration : 1.0;
@@ -272,6 +334,14 @@ double LSMotionStep(const LSMotionRoute *route, const LSMotionParams *params, LS
             if (segmentEnd > state->covered && next > segmentEnd) {
                 step = (segmentEnd - state->covered) / state->speed;
                 next = segmentEnd;
+            }
+        }
+        if (!params->smooth && leg.followsLimits && state->speed > 0.0 && state->limit + 1 < route->limitCount) {
+            // The next section of road can have another speed; end the step where this one ends.
+            double sectionEnd = route->limitEnd[state->limit];
+            if (sectionEnd > state->covered && next > sectionEnd) {
+                step = (sectionEnd - state->covered) / state->speed;
+                next = sectionEnd;
             }
         }
         bool halted = false;
@@ -307,6 +377,24 @@ double LSMotionStep(const LSMotionRoute *route, const LSMotionParams *params, LS
                 arrivedAtStop = true;
             }
         }
+        // A red light, a stop sign or a gate before that stop holds the car up first.
+        bool heldUp = false;
+        double wait = 0.0;
+        for (size_t index = state->nextHalt; index < route->haltCount; index++) {
+            double haltAt = route->haltDistance[index];
+            if (haltAt > next + kLSArrivalDistance) break;
+            wait = route->haltWait[index];
+            if (!(wait > 0.0) || !isfinite(wait)) continue;
+            bool there = next >= haltAt - 1e-9 || (params->smooth && haltAt - next < kLSArrivalDistance && state->speed < kLSArrivalSpeed);
+            if (!there || (arrivedAtStop && haltAt > next)) break;
+            if (!params->smooth && state->speed > 0.0) step = fmax(0.0, (haltAt - state->covered) / state->speed);
+            next = fmax(haltAt, state->covered);
+            arrivedAtStop = false;
+            halted = false;
+            heldUp = true;
+            state->nextHalt = index + 1;
+            break;
+        }
         bool arrivedAtEnd = false;
         if (next >= total - 1e-9 || (params->smooth && total - next < kLSArrivalDistance && state->speed < kLSArrivalSpeed)) {
             if (!params->smooth && state->speed > 0.0 && next > total) step = fmax(0.0, (total - state->covered) / state->speed);
@@ -317,8 +405,13 @@ double LSMotionStep(const LSMotionRoute *route, const LSMotionParams *params, LS
         remaining -= step;
         while (state->segment + 1 < route->count && route->cumulative[state->segment] <= state->covered) state->segment++;
         LSAdvanceLeg(route, state);
+        LSAdvanceLimit(route, state);
         if (arrivedAtEnd) {
             state->finished = true;
+            state->speed = 0.0;
+        } else if (heldUp) {
+            state->halted = true;
+            state->haltRemaining = wait;
             state->speed = 0.0;
         } else if (arrivedAtStop) {
             state->dwelling = true;
@@ -330,6 +423,59 @@ double LSMotionStep(const LSMotionRoute *route, const LSMotionParams *params, LS
         }
     }
     return dt - fmax(0.0, remaining);
+}
+
+void LSMotionFillHalts(double *waits, size_t count, const double *distances, const int *kinds, unsigned seed) {
+    if (!waits || !distances || !kinds) return;
+    for (size_t index = 0; index < count; index++) {
+        // By place, not by number, so the waits stay when other lights are added or left out.
+        int64_t place = (int64_t)llround(distances[index]);
+        double chance = LSLatticeValue(place, seed ^ 0x11C7u) * 0.5 + 0.5, share = LSLatticeValue(place, seed ^ 0x7A3Du) * 0.5 + 0.5;
+        switch (kinds[index]) {
+            // Nearly half are red on the way, for a few seconds up to most of a minute.
+            case LSMotionHaltLight: waits[index] = chance < 0.45 ? 4.0 + 41.0 * share : 0.0; break;
+            case LSMotionHaltStopSign: waits[index] = 1.5 + 3.0 * share; break;
+            case LSMotionHaltGate: waits[index] = 30.0 + 45.0 * share; break;
+            default: waits[index] = 0.0; break;
+        }
+    }
+}
+
+double LSMotionTimeBetween(const LSMotionRoute *route, const LSMotionParams *params, double from, double to, double limit, double *waited) {
+    if (waited) *waited = 0.0;
+    if (!route || !params || !(to > from) || LSMotionTotal(route) <= 0.0) return NAN;
+    LSMotionState state;
+    LSMotionSeek(route, &state, from);
+    double elapsed = 0.0, end = fmin(to, LSMotionTotal(route)) - 0.5;
+    while (!state.finished && state.covered < end) {
+        bool standing = state.dwelling || state.halted;
+        double used = LSMotionStep(route, params, &state, 0.5);
+        if (used <= 0.0) return NAN;
+        elapsed += used;
+        if (waited && standing) *waited += used;
+        if (elapsed > limit) return NAN;
+    }
+    return elapsed;
+}
+
+double LSMotionTrafficScale(const LSMotionRoute *route, const LSMotionParams *params, double from, double to,
+                            double seconds, double low, double high) {
+    if (!params || !(seconds > 0.0) || !isfinite(seconds)) return 1.0;
+    LSMotionParams trial = *params;
+    double scale = 1.0;
+    // Driving time goes roughly with one over the speed, so a few corrections land on it.
+    for (int round = 0; round < 6; round++) {
+        trial.trafficScale = scale;
+        double waited = 0.0, taken = LSMotionTimeBetween(route, &trial, from, to, 40.0 * 86400.0, &waited);
+        if (!isfinite(taken)) return 1.0;
+        if (fabs(taken - seconds) <= fmax(1.0, seconds * 0.005)) break;
+        double driving = taken - waited, wanted = seconds - waited;
+        if (!(driving > 0.0)) break;
+        double next = LSClamp(wanted > 1.0 ? scale * driving / wanted : high, low, high);
+        if (fabs(next - scale) < 1e-4) break;
+        scale = next;
+    }
+    return scale;
 }
 
 double LSMotionEstimateDuration(const LSMotionRoute *route, const LSMotionParams *params, double dt, double limit) {

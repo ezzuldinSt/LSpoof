@@ -99,6 +99,7 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
 @interface LSRouteLeg ()
 + (instancetype)legWithType:(MKDirectionsTransportType)type speed:(double)kmh start:(double)start end:(double)end eta:(NSTimeInterval)eta;
 - (instancetype)legWithSpeed:(double)kmh;
+- (instancetype)legWithTraffic:(NSTimeInterval)seconds;
 @end
 
 @implementation LSRouteLeg
@@ -109,11 +110,19 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     leg->_startDistance = start;
     leg->_endDistance = MAX(start, end);
     leg->_expectedTravelTime = isfinite(eta) && eta > 0 ? eta : 0;
+    leg->_trafficTime = NAN;
     return leg;
 }
 - (BOOL)hasOwnSpeed { return isfinite(self.speedKmh); }
 - (instancetype)legWithSpeed:(double)kmh {
-    return [LSRouteLeg legWithType:self.transportType speed:kmh start:self.startDistance end:self.endDistance eta:self.expectedTravelTime];
+    LSRouteLeg *leg = [LSRouteLeg legWithType:self.transportType speed:kmh start:self.startDistance end:self.endDistance eta:self.expectedTravelTime];
+    leg->_trafficTime = self.trafficTime;
+    return leg;
+}
+- (instancetype)legWithTraffic:(NSTimeInterval)seconds {
+    LSRouteLeg *leg = [self legWithSpeed:self.speedKmh];
+    leg->_trafficTime = isfinite(seconds) && seconds > 0 ? seconds : NAN;
+    return leg;
 }
 @end
 
@@ -135,6 +144,8 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
 @property (nonatomic, readwrite, nullable) NSDate *recordedStartDate;
 @property (nonatomic, readwrite) BOOL fromTrack;
 @property (nonatomic, readwrite) MKPolyline *polyline;
+@property (nonatomic, readwrite, nullable) LSRoadData *road;
+@property (nonatomic, readwrite, nullable) NSDate *trafficDate;
 @end
 
 @implementation LSRoute
@@ -426,6 +437,24 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     // The same polyline object, so the map keeps its overlay and the travelled part.
     route.polyline = self.polyline;
     route.legs = self.legs;
+    route.road = self.road;
+    route.trafficDate = self.trafficDate;
+    return route;
+}
+
+- (instancetype)routeWithRoad:(LSRoadData *)road {
+    LSRoute *route = [self sharedCopy];
+    route.road = road;
+    return route;
+}
+
+- (instancetype)routeWithTrafficTimes:(NSArray<NSNumber *> *)times date:(NSDate *)date {
+    if (times.count != self.legs.count) return nil;
+    LSRoute *route = [self sharedCopy];
+    NSMutableArray<LSRouteLeg *> *legs = [NSMutableArray arrayWithCapacity:times.count];
+    for (NSUInteger index = 0; index < times.count; index++) [legs addObject:[self.legs[index] legWithTraffic:times[index].doubleValue]];
+    route.legs = legs;
+    route.trafficDate = date;
     return route;
 }
 
@@ -469,6 +498,14 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
 }
 
 - (LSRouteLegPath *)pathForLegAtIndex:(NSUInteger)index {
+    NSData *points = [self coordinatesForLegAtIndex:index];
+    if (!points) return nil;
+    LSRouteLeg *leg = self.legs[index];
+    MKPolyline *polyline = [MKPolyline polylineWithCoordinates:(CLLocationCoordinate2D *)points.bytes count:points.length / sizeof(CLLocationCoordinate2D)];
+    return [LSRouteLegPath pathWithPolyline:polyline expectedTravelTime:leg.expectedTravelTime transportType:leg.transportType];
+}
+
+- (NSData *)coordinatesForLegAtIndex:(NSUInteger)index {
     if (index >= self.legs.count || self.fromTrack) return nil;
     LSRouteLeg *leg = self.legs[index];
     NSUInteger count = self.pointCount;
@@ -485,8 +522,7 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     };
     NSUInteger first = nearest(leg.startDistance), last = nearest(leg.endDistance);
     if (last <= first) return nil;
-    MKPolyline *polyline = [MKPolyline polylineWithCoordinates:(CLLocationCoordinate2D *)self.coordinates + first count:last - first + 1];
-    return [LSRouteLegPath pathWithPolyline:polyline expectedTravelTime:leg.expectedTravelTime transportType:leg.transportType];
+    return [NSData dataWithBytes:self.coordinates + first length:(last - first + 1) * sizeof(CLLocationCoordinate2D)];
 }
 
 #pragma mark - Persistence
@@ -507,9 +543,12 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     for (LSRouteLeg *leg in self.legs) {
         NSMutableDictionary *entry = [@{@"t":@(leg.transportType), @"e":@(leg.endDistance), @"eta":@(leg.expectedTravelTime)} mutableCopy];
         if (leg.hasOwnSpeed) entry[@"s"] = @(leg.speedKmh);
+        if (isfinite(leg.trafficTime)) entry[@"tt"] = @(leg.trafficTime);
         [legs addObject:entry];
     }
     if (legs.count) dictionary[@"legs"] = legs;
+    if (self.road) dictionary[@"road"] = self.road.dictionaryRepresentation;
+    if (self.trafficDate) dictionary[@"trafficAt"] = @(self.trafficDate.timeIntervalSince1970);
     if (self.recordedStartDate) dictionary[@"start"] = @(self.recordedStartDate.timeIntervalSince1970);
     if (self.fromTrack) dictionary[@"track"] = @YES;
     return dictionary;
@@ -580,6 +619,9 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     if ([start isKindOfClass:NSNumber.class] && route.hasTiming) route.recordedStartDate = [NSDate dateWithTimeIntervalSince1970:[start doubleValue]];
     route.fromTrack = [dictionary[@"track"] isEqual:@YES];
     [route restoreLegs:dictionary[@"legs"]];
+    if (dictionary[@"road"]) route.road = [LSRoadData dataFromDictionary:dictionary[@"road"]];
+    id traffic = dictionary[@"trafficAt"];
+    if ([traffic isKindOfClass:NSNumber.class] && isfinite([traffic doubleValue])) route.trafficDate = [NSDate dateWithTimeIntervalSince1970:[traffic doubleValue]];
     return route;
 }
 
@@ -597,8 +639,10 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
         double meters = index + 1 < count ? [end doubleValue] : total;
         if (!isfinite(meters) || meters < start - 1e-6 || meters > total + 1e-6) { [self useDefaultLegs]; return; }
         meters = MAX(start, MIN(total, meters));
-        [legs addObject:[LSRouteLeg legWithType:[type unsignedIntegerValue] speed:LSLegSpeed(entry[@"s"]) start:start end:meters
-                                            eta:[eta isKindOfClass:NSNumber.class] ? [eta doubleValue] : 0]];
+        LSRouteLeg *leg = [LSRouteLeg legWithType:[type unsignedIntegerValue] speed:LSLegSpeed(entry[@"s"]) start:start end:meters
+                                              eta:[eta isKindOfClass:NSNumber.class] ? [eta doubleValue] : 0];
+        id traffic = entry[@"tt"];
+        [legs addObject:[traffic isKindOfClass:NSNumber.class] ? [leg legWithTraffic:[traffic doubleValue]] : leg];
         start = meters;
     }
     self.legs = legs;
@@ -635,7 +679,7 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
         NSMutableArray<LSArchivedLeg *> *legs = [NSMutableArray arrayWithCapacity:self.legs.count];
         for (LSRouteLeg *leg in self.legs) {
             LSArchivedLeg *saved = [LSArchivedLeg legWithPath:LSArchivePathForTransportType(leg.transportType) speedKmh:leg.speedKmh
-                                                          end:leg.endDistance expectedTravelTime:leg.expectedTravelTime];
+                                                          end:leg.endDistance expectedTravelTime:leg.expectedTravelTime trafficTime:leg.trafficTime];
             if (saved) [legs addObject:saved];
         }
         archive.legs = legs.count == self.legs.count ? legs : @[];
@@ -648,6 +692,8 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     archive.stops = stops;
     archive.expectedTravelTime = isfinite(self.expectedTravelTime) ? self.expectedTravelTime : 0;
     archive.recordedStartDate = self.recordedStartDate;
+    archive.road = self.road.dictionaryRepresentation;
+    archive.trafficDate = self.trafficDate;
     return archive;
 }
 
@@ -666,6 +712,8 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
     if (archive.times) dictionary[@"times"] = archive.times;
     if (archive.recordedStartDate) dictionary[@"start"] = @(archive.recordedStartDate.timeIntervalSince1970);
     if (archive.fromTrack) dictionary[@"track"] = @YES;
+    if (archive.road) dictionary[@"road"] = archive.road;
+    if (archive.trafficDate) dictionary[@"trafficAt"] = @(archive.trafficDate.timeIntervalSince1970);
     // Legs in routeFromDictionary's form. It checks them against the path, and falls back to
     // legs that follow the route.
     NSArray<LSArchivedLeg *> *saved = archive.legs.count + 1 == archive.places.count ? archive.legs : @[];
@@ -679,6 +727,7 @@ static BOOL LSTransportUsable(MKDirectionsTransportType type) {
         NSMutableDictionary *entry = [@{@"t":@(LSTransportTypeForArchivePath(leg.path, transport)), @"e":@(isfinite(leg.end) ? leg.end : 0),
                                         @"eta":@(leg.expectedTravelTime)} mutableCopy];
         if (isfinite(leg.speedKmh)) entry[@"s"] = @(leg.speedKmh);
+        if (isfinite(leg.trafficTime)) entry[@"tt"] = @(leg.trafficTime);
         [legs addObject:entry];
         [speeds addObject:@(leg.speedKmh)];
     }

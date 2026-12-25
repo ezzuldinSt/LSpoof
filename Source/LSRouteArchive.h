@@ -14,11 +14,15 @@ NS_ASSUME_NONNULL_BEGIN
 //         "coords": base64 of little-endian float64 latitude, longitude pairs,
 //         "times": base64 of little-endian float64 seconds from the start (optional),
 //         "stops": [ [meters along, seconds] ],          -1 seconds: a planned stop
-//         "eta": seconds, "start": unix seconds (optional) },
-//     "legs": [ { "path", "speedKmh" (optional), "end" (optional), "eta" } ],   optional, one per
-//         pair of places: how each leg is travelled. "end" is meters along the stored path.
+//         "eta": seconds, "start": unix seconds (optional),
+//         "road": limits, lights and tunnels along the path (optional, see LSRoadData),
+//         "trafficAt": unix seconds the legs' traffic was asked for (optional) },
+//     "legs": [ { "path", "speedKmh" (optional), "end" (optional), "eta", "traffic" (optional) } ],
+//         optional, one per pair of places: how each leg is travelled. "end" is meters along the
+//         stored path, "traffic" the seconds Apple Maps gave for it with the traffic of the time.
 //     "playback": { "speedKmh", "recordedPace", "paceMultiplier", "smooth", "acceleration", "stopDwell",
-//         "variation" (0 to 5, optional), "seed" (optional) } }
+//         "variation" (0 to 5, optional), "seed" (optional), and for driving, each optional:
+//         "limits", "limitFactor", "lights", "tunnels", "traffic" } }
 // Readers ignore keys they don't know, so later versions can add fields without breaking v1.
 FOUNDATION_EXPORT const NSInteger LSRouteArchiveVersion;
 FOUNDATION_EXPORT const NSUInteger LSRouteArchiveMaximumPoints;
@@ -50,15 +54,19 @@ FOUNDATION_EXPORT const NSUInteger LSRouteArchiveMaximumStops;
     double _speedKmh;
     double _end;
     double _expectedTravelTime;
+    double _trafficTime;
 }
 // "walking", "driving", "direct" (a straight or drawn line) or "transit"; another value from a later version is kept as it is.
 + (nullable instancetype)legWithPath:(NSString *)path speedKmh:(double)speedKmh end:(double)end expectedTravelTime:(double)eta;
++ (nullable instancetype)legWithPath:(NSString *)path speedKmh:(double)speedKmh end:(double)end expectedTravelTime:(double)eta trafficTime:(double)traffic;
 - (NSString *)path;
 // 1 to 500 km/h, or NAN to play the leg at the route speed.
 - (double)speedKmh;
 // Meters along the stored path where the leg ends, or NAN when unknown (no path).
 - (double)end;
 - (double)expectedTravelTime;
+// Seconds with the traffic there was, or NAN when it was never asked for.
+- (double)trafficTime;
 @end
 
 // How the route plays: the same values as LSPlaybackOptions, kept apart from UIKit and MapKit.
@@ -72,6 +80,12 @@ FOUNDATION_EXPORT const NSUInteger LSRouteArchiveMaximumStops;
     double _stopDwell;
     NSInteger _variation;
     NSUInteger _variationSeed;
+    BOOL _followsLimits;
+    double _limitFactor;
+    BOOL _stopsAtLights;
+    BOOL _losesSignal;
+    BOOL _followsTraffic;
+    BOOL _choosesRoads;
 }
 @property (nonatomic) double speedKmh;          // 1 to 500
 @property (nonatomic) BOOL recordedPace;
@@ -81,6 +95,12 @@ FOUNDATION_EXPORT const NSUInteger LSRouteArchiveMaximumStops;
 @property (nonatomic) double stopDwell;         // seconds at each planned stop, 0 to 3600
 @property (nonatomic) NSInteger variation;      // 0 exact to 5 loose: how much the speed drifts
 @property (nonatomic) NSUInteger variationSeed; // the drift's pattern; 0 when none was picked yet
+@property (nonatomic) BOOL followsLimits;       // driving legs at the speed of the road
+@property (nonatomic) double limitFactor;       // times that speed, 0.5 to 1.5
+@property (nonatomic) BOOL stopsAtLights;       // and at stop signs and gates
+@property (nonatomic) BOOL losesSignal;         // no positions inside tunnels
+@property (nonatomic) BOOL followsTraffic;      // driving legs take as long as with the traffic
+@property (nonatomic) BOOL choosesRoads;        // NO in routes from before these four existed
 - (BOOL)isValid;
 - (NSDictionary *)dictionaryRepresentation;
 + (nullable instancetype)playbackFromDictionary:(nullable id)dictionary;
@@ -101,6 +121,8 @@ FOUNDATION_EXPORT const NSUInteger LSRouteArchiveMaximumStops;
     NSDate *_recordedStartDate;
     LSRoutePlayback *_playback;
     NSArray<LSArchivedLeg *> *_legs;
+    NSDictionary *_road;
+    NSDate *_trafficDate;
     double _cachedDistance;
 }
 @property (nonatomic, copy) NSString *identifier;
@@ -121,6 +143,9 @@ FOUNDATION_EXPORT const NSUInteger LSRouteArchiveMaximumStops;
 @property (nonatomic, copy, nullable) LSRoutePlayback *playback;
 // Empty, or exactly one per pair of places.
 @property (nonatomic, copy) NSArray<LSArchivedLeg *> *legs;
+// LSRoadData's own dictionary, for the stored path. Kept as it is.
+@property (nonatomic, copy, nullable) NSDictionary *road;
+@property (nonatomic, strong, nullable) NSDate *trafficDate;
 
 // A new route with a fresh identifier and today's date.
 - (instancetype)init;

@@ -43,7 +43,9 @@ static id LSNumber(NSDictionary *dictionary, NSString *key) {
                              @"lon":entry[@"LSRecentLon"] ?: @0, @"date":entry[@"LSRecentDate"] ?: @""}];
     }
     NSMutableDictionary *playback = [@{@"smoothMotion":@(store.smoothMotion), @"accelerationProfile":@(store.accelerationProfile),
-                                       @"stopDwell":@(store.stopDwell)} mutableCopy];
+                                       @"stopDwell":@(store.stopDwell),
+                                       @"limits":@(store.roadLimits), @"limitFactor":@(store.roadLimitFactor), @"lights":@(store.roadLights),
+                                       @"tunnels":@(store.roadTunnels), @"traffic":@(store.roadTraffic)} mutableCopy];
     // Left out until it was chosen, so a restored app still gives Jog and Run their small variation.
     if (store.speedVariationWasChosen) playback[@"variation"] = @(store.speedVariation);
     NSMutableDictionary *backup = [@{
@@ -173,6 +175,11 @@ static id LSNumber(NSDictionary *dictionary, NSString *key) {
         if (LSNumber(playback, @"smoothMotion")) store.smoothMotion = [playback[@"smoothMotion"] boolValue];
         if (LSNumber(playback, @"accelerationProfile")) store.accelerationProfile = [playback[@"accelerationProfile"] integerValue];
         if (LSNumber(playback, @"stopDwell")) store.stopDwell = [playback[@"stopDwell"] doubleValue];
+        if (LSNumber(playback, @"limits")) store.roadLimits = [playback[@"limits"] boolValue];
+        if (LSNumber(playback, @"limitFactor")) store.roadLimitFactor = [playback[@"limitFactor"] doubleValue];
+        if (LSNumber(playback, @"lights")) store.roadLights = [playback[@"lights"] boolValue];
+        if (LSNumber(playback, @"tunnels")) store.roadTunnels = [playback[@"tunnels"] boolValue];
+        if (LSNumber(playback, @"traffic")) store.roadTraffic = [playback[@"traffic"] boolValue];
         if (LSNumber(playback, @"variation")) store.speedVariation = [playback[@"variation"] integerValue];
     }
     summary.placeCount = [BookmarksManager.shared importBookmarks:[self placesFrom:backup] replace:replace];

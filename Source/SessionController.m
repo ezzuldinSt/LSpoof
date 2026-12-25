@@ -14,6 +14,7 @@ NSNotificationName const LSSessionDidChangeNotification = @"LSSessionDidChange";
 @property (nonatomic, assign) uint64_t generation;
 @property (nonatomic, assign) BOOL fluctuationEnabled;
 @property (nonatomic, assign) double fluctuationRadius;
+@property (nonatomic, assign) BOOL signalLost;
 @end
 @implementation LSSessionSnapshot
 @end
@@ -110,7 +111,12 @@ NSNotificationName const LSSessionDidChangeNotification = @"LSSessionDidChange";
     BOOL wander = isfinite(placeRadius) ? placeRadius > 0 : store.fluctuationEnabled;
     snapshot.fluctuationEnabled = mode == LSSessionModeStatic && wander;
     snapshot.fluctuationRadius = isfinite(placeRadius) && placeRadius > 0 ? placeRadius : store.fluctuationRadius;
-    if (mode != LSSessionModeOff && CLLocationCoordinate2DIsValid(coordinate)) {
+    LSSessionSnapshot *last = self.snapshot;
+    snapshot.signalLost = (mode == LSSessionModeMoving || mode == LSSessionModePaused) && simulator.signalLost;
+    if (snapshot.signalLost && last.location && last.generation == _generation && (last.signalLost || last.mode == LSSessionModeMoving)) {
+        // The last fix from before the tunnel, as old as it is.
+        snapshot.location = last.location;
+    } else if (mode != LSSessionModeOff && CLLocationCoordinate2DIsValid(coordinate)) {
         double speed = mode == LSSessionModeMoving ? simulator.currentSpeed : 0.0;
         double accuracy = mode == LSSessionModeMoving || mode == LSSessionModePaused
             ? [LSRouteSimulator horizontalAccuracyForMode:simulator.transportMode] : 6.0;
@@ -169,7 +175,8 @@ NSNotificationName const LSSessionDidChangeNotification = @"LSSessionDidChange";
 // same route played twice doesn't slow down at the same doors.
 static LSPlaybackOptions *LSOptionsWithPattern(LSPlaybackOptions *options, NSUInteger current) {
     NSUInteger seed = current ?: options.variationSeed;
-    if (seed == 0 && options.variation > 0) seed = LSNewVariationSeed();
+    // It also picks the lights that are red.
+    if (seed == 0 && (options.variation > 0 || options.stopsAtLights)) seed = LSNewVariationSeed();
     if (seed == options.variationSeed) return options;
     LSPlaybackOptions *seeded = [options copy];
     seeded.variationSeed = seed;
@@ -345,15 +352,19 @@ static double LSNextMultiplier(double multiplier, NSInteger direction) {
     __block BOOL updated = NO;
     [self onMain:^{
         LSRouteSimulator *simulator = [LSRouteSimulator shared];
-        if (self.retainedRoute != simulator.route) return;
-        updated = [simulator replaceRouteKeepingProgress:route];
+        LSRoute *retained = self.retainedRoute;
+        if (!retained || ![route hasSamePathAs:retained]) return;
+        // After a relaunch only the session has the route; the engine gets it when it resumes.
+        updated = simulator.route == retained ? [simulator replaceRouteKeepingProgress:route] : !simulator.isSimulating;
         if (!updated) return;
         self.retainedRoute = route;
+        self->_cachedOffer = nil;
         // The same run with new leg settings: a relaunch resumes it with them.
         if (self->_activeRouteID) {
             [self persistRoute:route identifier:self->_activeRouteID];
             [self saveCheckpoint:[self currentCheckpoint]];
         }
+        if (!simulator.isSimulating) return;
         [self publishMode:simulator.isPaused ? LSSessionModePaused : LSSessionModeMoving
               coordinate:simulator.currentCoordinate heading:simulator.currentHeading];
     }];
@@ -366,6 +377,14 @@ static double LSNextMultiplier(double multiplier, NSInteger direction) {
         LSRouteSimulator *simulator = [LSRouteSimulator shared];
         if (!simulator.isSimulating || direction == 0) return;
         LSPlaybackOptions *options = [simulator.options copy];
+        if (simulator.currentLegFollowsRoad) {
+            // In tenths over or under the limit, half of it to half as much again.
+            double next = MAX(0.5, MIN(1.5, round(options.limitFactor * 10 + (direction > 0 ? 1 : -1)) / 10));
+            changed = fabs(next - options.limitFactor) > 0.001;
+            options.limitFactor = next;
+            if (changed) [self updatePlaybackOptions:options];
+            return;
+        }
         if (simulator.currentLegHasOwnSpeed) {
             // The leg being played changes, so the location speeds up or slows down now.
             LSRoute *route = simulator.route;
@@ -440,14 +459,18 @@ static double LSNextMultiplier(double multiplier, NSInteger direction) {
 
 - (void)stopAndHold {
     [self onMain:^{
-        CLLocation *location = self.snapshot.location;
-        if (!location) return;
+        LSSessionSnapshot *snapshot = self.snapshot;
+        if (!snapshot.location) return;
+        // In a tunnel the snapshot is still at its entrance; the car is where the engine says.
+        LSRouteSimulator *simulator = [LSRouteSimulator shared];
+        CLLocationCoordinate2D spot = snapshot.signalLost ? simulator.currentCoordinate : snapshot.location.coordinate;
+        CLLocationDirection course = snapshot.signalLost ? simulator.currentHeading : snapshot.location.course;
         LSRoute *route = self.retainedRoute;
         // Taken before the engine stops: the held spot is where Resume route goes on from.
         LSRouteCheckpoint *checkpoint = [self currentCheckpoint] ?: self->_checkpoint;
         NSString *routeID = self->_activeRouteID;
-        [PersistenceManager shared].heading = location.course;
-        [self applyStaticCoordinate:location.coordinate radiusOverride:NAN keepRoute:YES];
+        [PersistenceManager shared].heading = course;
+        [self applyStaticCoordinate:spot radiusOverride:NAN keepRoute:YES];
         self.retainedRoute = route;
         if (route && routeID && [checkpoint.routeID isEqualToString:routeID]) {
             self->_activeRouteID = routeID;

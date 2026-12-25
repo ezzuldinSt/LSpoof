@@ -22,7 +22,7 @@ Hold one spot, play a route on foot, by bike or by car, and keep the places you 
 <br>
 
 > [!TIP]
-> **New in 1.6:** **Jog** and **Run**, a **speed that varies** like a person's, **direct paths you can draw on the map** (indoors too), a **wait of its own for each stop** such as a gate, **miles and mph**, and one-tap **My real location** and **Applied location** when you choose a place.
+> **New in 1.6:** **Jog** and **Run**, a **speed that varies** like a person's, **direct paths you can draw on the map** (indoors too), a **wait of its own for each stop** such as a gate, **miles and mph**, and one-tap **My real location** and **Applied location** when you choose a place. **Real roads** drive at the speed limits, stop at red lights and stop signs, lose the signal in tunnels and follow the current traffic, and **Record** keeps the route you really took.
 
 ## ✨ What it does
 
@@ -43,7 +43,7 @@ Up to 10 stops. Walk, run, bike or drive, follow the streets or draw your own pa
 <td width="33%" valign="top">
 
 ### 🎢 Motion that looks real
-Smooth speed-ups, braking for corners and stops, a pace that varies, and waits at each stop.
+Smooth speed-ups, braking for corners and stops, a pace that varies, and drives that keep to speed limits, red lights and traffic.
 
 </td>
 </tr>
@@ -57,7 +57,7 @@ Paste places and directions from Apple Maps, Google Maps or Waze. Share a route 
 <td valign="top">
 
 ### 📁 GPX, TCX and FIT
-Replay a recorded trip at its own pace, or export a route for Garmin and Strava.
+Record where you really go, replay a trip at its own pace, or export a route for Garmin and Strava.
 
 </td>
 <td valign="top">
@@ -153,6 +153,7 @@ The picker has three tabs: **Location** for one spot, **Route** for a trip, and 
   - **Stop and hold here**;
   - **Resume route** after a route stopped part-way, with where it carries on from and the time left;
   - **Apply last location** when off;
+  - **Start recording** and **Stop recording** (see [Record where you go](#record-where-you-go));
   - **Open LSpoof**, **Tuck into edge**, and **Turn off** when on.
 - **VoiceOver** offers the same actions, plus moving the button, as custom actions.
 - **The three-finger shortcut** needs at least three fingers held for 0.8 seconds. Lifting below three fingers cancels it, and closing the picker with fingers still down waits for you to let go before it can open again.
@@ -231,6 +232,24 @@ While it plays, the top of the Route tab shows the **time left**, your speed, th
 </details>
 
 <details>
+<summary><b>Real roads: limits, lights, tunnels and traffic</b></summary>
+
+<br>
+
+**Real roads**, under the motion menu, shows up when a part of the route is on the driving path. Each part of it can be on or off:
+
+- **Speed limits:** **Drive** goes as fast as each street allows instead of 50 km/h. Where no limit is known, it goes at the street's usual speed. **Over or under the limit** sets how far to stray from it, and **Slower** and **Faster** do the same in steps of 10 % while the route plays, for that route only. Tap **Drive** to go back to the limit itself. Any other speed, for the route or for one leg, stays as you set it.
+- **Lights and stop signs:** nearly half of the lights are red, for 4 to 45 seconds. Which ones changes each time you start the route. Stop signs take a moment, and gates and barriers 30 to 75 seconds.
+- **No signal in tunnels:** the app gets no new position from the entrance to the exit, then catches up at once. If it asks for its location inside, it gets the last one from before the tunnel, with the time that one had. Exported files have the same gap.
+- **Current traffic:** each driving leg at the Drive speed takes as long as Apple Maps says it takes right now. A long drive asks again every 15 minutes.
+
+Turning on the limits or the lights also turns on **Smooth** motion, so the location brakes and speeds up like a car, and the first time the limits come on, the speed varies a little (**2**).
+
+**Where it comes from.** Limits, lights, signs, gates and tunnels are OpenStreetMap's, so they are as complete as its map of the area: the line under the menu says how much is known for your route. LSpoof asks before it uses them for the first time, because the line of your driving route, with its start and end, goes to two public servers, `valhalla1.openstreetmap.de` and `overpass-api.de`. They're only asked while one of the first three is on. What was found is saved with the route, so a saved route plays the same offline. Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+
+</details>
+
+<details>
 <summary><b>While a route plays</b></summary>
 
 <br>
@@ -262,6 +281,28 @@ If the app quits or is closed part-way through a route:
 - **Resume route** continues from that point with the same speed, motion and waits, each leg's own path and speed, each stop's own wait, and the rest of any wait at a stop. **Replay route** starts over from From.
 
 **Stop and hold here** leaves the same offer. A route that has arrived offers nothing to resume, and applying another location or **Turn off** clears the saved route. If the saved route can't be read, LSpoof keeps the held location and quietly drops the route.
+
+</details>
+
+### Record where you go
+
+**Record**, next to **Import** on the Route tab, keeps the route the phone really takes: position, speed, altitude and time. It never changes what the app sees, and it always records your real location, also while LSpoof is holding a spot or playing a route.
+
+1. **Tap Record**, or touch and hold the floating button and choose **Start recording**.
+2. **Go.** The card on the Route tab shows the time, the distance and your speed.
+3. **Tap Stop**, name the route, and choose **Save**, or **Save and export** as GPX, TCX or FIT. It goes to your saved routes and replays at its own pace.
+
+<details>
+<summary><b>All the details</b></summary>
+
+<br>
+
+- LSpoof uses the location access the app already has. It needs **Precise Location**, and says so when that's off.
+- In the background, recording goes on only in apps that may use location there. In other apps it lasts while the app is open, and the card tells you which it is.
+- Every point is written to a file as it comes. If the app closes during a recording, the next launch offers to continue or save it.
+- Standing still becomes a pause, not a cloud of points, and very rough positions are left out.
+- Exports keep the altitude and speed the phone measured. A replay uses the altitude from Settings, like every route.
+- One recording is kept at a time, until you save or discard it.
 
 </details>
 
@@ -463,6 +504,7 @@ LSpoof is always in one of four states:
 
 - **Speed and course:** simulated locations carry valid speed and course accuracies. While moving, they report the route's speed and direction of travel. While holding, the speed is 0 and the course is the one set in Settings. While paused, the speed is 0 and the course is marked invalid, as on a phone standing still.
 - **When LSpoof is off,** every hook passes the original values and calls straight through.
+- **In a tunnel** (with **No signal in tunnels** on), updates are held back until the exit. The getters return the last location from before it, with its original time, and a new `requestLocation` or `startUpdatingLocation` is answered with it once.
 - **Permissions stay real.** Authorization status and Location Services availability always come from iOS: an app without location access gets iOS's own answer to every request.
 - **Touches:** the floating button works by wrapping `UIApplication.sendEvent:`, keeping the original implementation. It handles custom `UIApplication` subclasses, and the picker opens in the window you were using.
 
@@ -511,6 +553,15 @@ No. LSpoof only lives inside the app you injected it into. Every other app, and 
 <br>
 
 Some apps also estimate your location on their servers from your IP address or network. That happens outside the app's location requests, so LSpoof can't change it.
+
+</details>
+
+<details>
+<summary><b>Does LSpoof send my data anywhere?</b></summary>
+
+<br>
+
+It has no server of its own and no analytics. Search, street names, directions and traffic come from Apple Maps, and a shortened map link is opened to see where it points. With **Real roads** on, the line of a driving route goes to two OpenStreetMap servers, after asking you once. Saved places, routes and recordings stay on your device unless you share them.
 
 </details>
 
@@ -568,7 +619,7 @@ The release build is `.theos/obj/LocationSpoofer.dylib` (optimized, stripped and
 
 <br>
 
-- **Tests:** `Tests/run.sh` runs the host tests for the motion model, speed units, the track codecs, GPX/TCX/FIT reading and writing, map links, and the saved route format and store. The C tests need only a C compiler (`Tests/run.sh c`). The Objective-C tests use Foundation on macOS, or GNUstep on Linux:
+- **Tests:** `Tests/run.sh` runs the host tests for the motion model, speed units, the track codecs, the recorder, GPX/TCX/FIT reading and writing, map links, matching roads to a route, and the saved route format and store. The C tests need only a C compiler (`Tests/run.sh c`). The Objective-C tests use Foundation on macOS, or GNUstep on Linux:
 
   ```sh
   apt install clang gnustep-make libgnustep-base-dev libblocksruntime-dev

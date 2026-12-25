@@ -19,7 +19,12 @@ typedef struct {
     double minimumCornerSpeed;
     bool haltAtEnd;              // Smooth motion comes to rest at the end, e.g. where the mode changes.
     double variationLength;      // Meters, see LSMotionParams. Zero or less uses params.
+    bool followsLimits;          // Plays at the speed of the road (LSMotionRoute.limitSpeed) where it is known.
+    double trafficScale;         // Share of its speed that traffic leaves. Zero or less uses params.
 } LSMotionLeg;
+
+// Something that can hold a car up on the road, but is no stop of the trip.
+typedef enum { LSMotionHaltLight = 0, LSMotionHaltStopSign = 1, LSMotionHaltGate = 2 } LSMotionHaltKind;
 
 typedef struct {
     const double *cumulative;     // Meters from the start, increasing; cumulative[0] == 0.
@@ -34,6 +39,12 @@ typedef struct {
     size_t legCount;
     const double *stopWait;       // Seconds a planned stop waits instead of defaultDwell; negative or
                                   // NAN where it has no wait of its own. May be NULL.
+    const double *limitEnd;       // Sections of road, in order: meters along the path where each ends.
+    const double *limitSpeed;     // m/s on each section; zero, negative or NAN where it is not known.
+    size_t limitCount;            // The last section runs to the end of the path. 0: nothing known.
+    const double *haltDistance;   // Lights, stop signs and gates: meters along the path, not decreasing.
+    const double *haltWait;       // Seconds to wait at each; 0 drives through, as at a green light.
+    size_t haltCount;
 } LSMotionRoute;
 
 typedef struct {
@@ -52,6 +63,9 @@ typedef struct {
     double variationLength;      // Meters over which the drift changes noticeably; 0 means 100.
     unsigned variationSeed;      // Picks the pattern. The drift depends only on the distance and the
                                  // seed, so estimates, exports and a resumed route all agree.
+    bool followsLimits;          // See LSMotionLeg; for a path without legs.
+    double limitFactor;          // Times the speed on legs that follow the limits, e.g. 1.1 for 10 % over. Zero or less means 1.
+    double trafficScale;         // See LSMotionLeg. Zero or less means 1: a free road.
 } LSMotionParams;
 
 typedef struct {
@@ -63,12 +77,18 @@ typedef struct {
     double dwellRemaining;
     bool dwelling;
     bool finished;
+    size_t limit;            // Section of road the position is on.
+    size_t nextHalt;         // The first light, sign or gate not reached yet.
+    double haltRemaining;    // Seconds left at the one before nextHalt, while halted.
+    bool halted;
 } LSMotionState;
 
 double LSMotionTotal(const LSMotionRoute *route);
 void LSMotionReset(LSMotionState *state);
 // Places the state at a distance, e.g. after the route was paused and replaced.
 void LSMotionSeek(const LSMotionRoute *route, LSMotionState *state, double covered);
+// Finds the position's section and next halt again after those arrays changed under a moving state.
+void LSMotionResync(const LSMotionRoute *route, LSMotionState *state);
 // Advances by dt seconds and returns the time used, which is less than dt only on arrival.
 double LSMotionStep(const LSMotionRoute *route, const LSMotionParams *params, LSMotionState *state, double dt);
 double LSMotionDwellForStop(const LSMotionRoute *route, const LSMotionParams *params, size_t index);
@@ -99,6 +119,17 @@ void LSMotionFillLegs(LSMotionLeg *legs, size_t count, const double *ends, const
                       const unsigned long *paths, LSMotionKind routeKind, int profile);
 // Index of the leg at a distance along the path (the next leg from its first meter on).
 size_t LSMotionLegAt(const LSMotionRoute *route, double covered);
+// The seconds each light, sign and gate holds the car up on the run a seed stands for: some
+// lights are red and some green, a stop sign takes a moment, a gate has to open. The same place
+// waits the same time for the same seed.
+void LSMotionFillHalts(double *waits, size_t count, const double *distances, const int *kinds, unsigned seed);
+// Seconds from standing at `from` to reaching `to` (meters), waits on the way included and
+// their sum in *waited (may be NULL). NAN past `limit` seconds.
+double LSMotionTimeBetween(const LSMotionRoute *route, const LSMotionParams *params, double from, double to, double limit, double *waited);
+// The trafficScale at which that takes `seconds`, within `low` and `high`. The waits stay as
+// they are; only the driving slows down.
+double LSMotionTrafficScale(const LSMotionRoute *route, const LSMotionParams *params, double from, double to,
+                            double seconds, double low, double high);
 // Seconds from the start to the end, or NAN if it would take longer than `limit` seconds.
 double LSMotionEstimateDuration(const LSMotionRoute *route, const LSMotionParams *params, double dt, double limit);
 

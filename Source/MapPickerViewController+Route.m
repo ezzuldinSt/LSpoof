@@ -2,6 +2,7 @@
 #import "PersistenceManager.h"
 #import "LSMapLinks.h"
 #import "LSTrackIO.h"
+#import "LSRoads.h"
 #import "LSUnits.h"
 #import "LSSpeed.h"
 #import "RouteMotion.h"
@@ -1166,6 +1167,19 @@ static CAShapeLayer *LSTraceLayer(UIBezierPath *path, UIColor *color, CGFloat wi
 
 #pragma mark - Background work
 
+NSURL *LSWriteTrackFile(NSData *trackPoints, NSString *name, NSString *activity, NSString *format) {
+    const LSTrackPoint *points = trackPoints.bytes;
+    NSUInteger count = trackPoints.length / sizeof(LSTrackPoint);
+    NSData *data = nil;
+    if ([format isEqualToString:@"GPX"]) data = [LSTrackIO GPXDataForPoints:points count:count name:name activity:activity];
+    else if ([format isEqualToString:@"TCX"]) data = [LSTrackIO TCXDataForPoints:points count:count name:name activity:activity];
+    else data = [LSTrackIO FITDataForPoints:points count:count activity:activity];
+    NSURL *folder = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"LSpoof Export"] isDirectory:YES];
+    [NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSURL *file = [folder URLByAppendingPathComponent:[LSTrackIO safeFileName:name extension:format.lowercaseString]];
+    return data && [data writeToURL:file atomically:YES] ? file : nil;
+}
+
 static NSURL *LSExportRoute(LSRoute *route, LSPlaybackOptions *options, NSString *format, double altitude) {
     double duration = [LSRouteSimulator estimatedDurationForRoute:route options:options];
     NSTimeInterval interval = isfinite(duration) && duration > 20000 ? duration / 20000 : 1.0;
@@ -1173,6 +1187,8 @@ static NSURL *LSExportRoute(LSRoute *route, LSPlaybackOptions *options, NSString
     double begin = floor(start.timeIntervalSince1970);
     NSMutableData *points = [NSMutableData data];
     [LSRouteSimulator enumerateSamplesForRoute:route options:options interval:interval block:^(NSTimeInterval time, CLLocationCoordinate2D coordinate, double speed, double distance, __unused CLLocationDirection heading) {
+        // A real recorder has a gap here too.
+        if ([LSRouteSimulator signalLostAt:distance onRoute:route options:options]) return;
         LSTrackPoint point = { begin + time, coordinate.latitude, coordinate.longitude, altitude, distance, speed };
         [points appendBytes:&point length:sizeof point];
     }];
@@ -1186,14 +1202,7 @@ static NSURL *LSExportRoute(LSRoute *route, LSPlaybackOptions *options, NSString
         if (length > longest) { longest = length; kmh = leg.hasOwnSpeed ? leg.speedKmh : options.speedKmh; }
     }
     NSString *activity = options.recordedPace ? LSActivityForAverageKmh(route.distance / MAX(1, duration) * 3.6) : LSActivityForKmh(kmh);
-    NSData *data = nil;
-    if ([format isEqualToString:@"GPX"]) data = [LSTrackIO GPXDataForPoints:points.bytes count:count name:route.name activity:activity];
-    else if ([format isEqualToString:@"TCX"]) data = [LSTrackIO TCXDataForPoints:points.bytes count:count name:route.name activity:activity];
-    else data = [LSTrackIO FITDataForPoints:points.bytes count:count activity:activity];
-    NSURL *folder = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"LSpoof Export"] isDirectory:YES];
-    [NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:NULL];
-    NSURL *file = [folder URLByAppendingPathComponent:[LSTrackIO safeFileName:route.name extension:format.lowercaseString]];
-    return data && [data writeToURL:file atomically:YES] ? file : nil;
+    return LSWriteTrackFile(points, route.name, activity, format);
 }
 
 static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **errorOut) {
@@ -1301,7 +1310,11 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     self.importButton = LSMenuChip(@"Import", @"square.and.arrow.down");
     self.importButton.accessibilityLabel = @"Import a route";
     self.importButton.accessibilityHint = @"Paste an Apple Maps, Google Maps or Waze link, or open a GPX, TCX or FIT file.";
-    UIStackView *importRow = LSStack(@[self.importButton], 0);
+    self.recordButton = LSChipButton(@"Record", @"record.circle");
+    self.recordButton.accessibilityLabel = @"Record a route";
+    self.recordButton.accessibilityHint = @"Records where the phone really goes, to save, export or replay.";
+    [self.recordButton addTarget:self action:@selector(recordTapped) forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *importRow = LSStack(@[LSRow(@[self.importButton, self.recordButton], 8)], 0);
     importRow.alignment = UIStackViewAlignmentLeading;
     // Shown while the planner is open over the route that is playing, to fold it away again.
     UIButton *done = LSTextButton(@"Done", nil);
@@ -1337,7 +1350,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     self.routeTripRow = trip;
     self.routeTripCard = LSInsetPanel(trip);
     self.routeTripCard.hidden = YES;
-    self.routeEndpointsPanel = LSRouteCollapsible(LSStack(@[self.progressPanel, self.routeTripCard, self.routeEndpointsCard], 14));
+    self.routeEndpointsPanel = LSRouteCollapsible(LSStack(@[[self buildRecordCard], self.progressPanel, self.routeTripCard, self.routeEndpointsCard], 14));
 
     // Status card: one line of guidance, progress of the lookup, errors with a way out, and the
     // result. The planner and the map hint already teach, so there is no large empty state.
@@ -1462,7 +1475,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     UILabel *pathTitle = LSSectionLabel(@"Path"), *speedTitle = LSSectionLabel(@"Playback speed");
     // Path and its drawing button in one stack, so the space under them stays the same either way.
     UIStackView *path = LSStack(@[self.profileSegment, drawWrap], 10);
-    [optionViews addObjectsFromArray:@[pathTitle, path, speedTitle, self.speedRow, fasterRow, recordedWrap, motionWrap]];
+    [optionViews addObjectsFromArray:@[pathTitle, path, speedTitle, self.speedRow, fasterRow, recordedWrap, motionWrap, [self buildRoadsRow]]];
     UIStackView *options = LSStack(optionViews, 12);
     [options setCustomSpacing:6 afterView:pathTitle];
     [options setCustomSpacing:18 afterView:path];
@@ -1518,6 +1531,9 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     self.draftSpeedKmh = options.speedKmh;
     self.draftRecordedPace = options.recordedPace && route.hasTiming;
     self.draftPaceMultiplier = options.paceMultiplier;
+    // While it plays, that is what counts: Faster on the floating button, or a schedule made with
+    // other settings.
+    if (LSRouteSimulator.shared.isSimulating) [self adoptSettingsOfOptions:options roads:!route.fromTrack];
     [self setRoutePathType:route.transportType];
     [self adoptLegsOfRoute:route];
     self.tab = LSPickerTabRoute;
@@ -1596,11 +1612,12 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 - (NSString *)summaryForLeg:(NSUInteger)leg spoken:(BOOL)spoken {
     double kmh = [self speedForLeg:leg];
     NSString *path = [self drawnPointsForLeg:leg] ? @"Drawn path" : LSPathName([self pathTypeForLeg:leg]);
+    BOOL limits = [self followsLimitsOnPath:[self pathTypeForLeg:leg] speed:kmh];
     if (spoken) {
         BOOL routeSpeed = !isfinite([self choiceForLeg:leg].speedKmh);
-        return [NSString stringWithFormat:@"%@, %@%@", path, LSSpokenSpeed(kmh), routeSpeed ? @", the route speed" : @""];
+        return [NSString stringWithFormat:@"%@, %@%@", path, limits ? [self limitsPhrase] : LSSpokenSpeed(kmh), routeSpeed ? @", the route speed" : @""];
     }
-    return [NSString stringWithFormat:@"%@ · %@", path, LSSpeedText(kmh)];
+    return [NSString stringWithFormat:@"%@ · %@", path, limits ? @"speed limits" : LSSpeedText(kmh)];
 }
 
 // The planner's leg choices from a built route, e.g. the retained one when the picker opens.
@@ -1731,7 +1748,8 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     BOOL preset = NO;
     for (NSUInteger index = 0; index < kLSSpeedModeCount; index++) {
         double kmh = LSPresetSpeedKmh(kLSSpeedModes[index]);
-        UIAction *action = [UIAction actionWithTitle:[NSString stringWithFormat:@"%@ · %@", LSSpeedModeName(kLSSpeedModes[index]), LSSpeedText(kmh)] image:nil identifier:nil
+        NSString *value = [self followsLimitsOnPath:type speed:kmh] ? @"speed limits" : LSSpeedText(kmh);
+        UIAction *action = [UIAction actionWithTitle:[NSString stringWithFormat:@"%@ · %@", LSSpeedModeName(kLSSpeedModes[index]), value] image:nil identifier:nil
                                              handler:^(__unused UIAction *item) { [weakSelf setLeg:leg speed:kmh]; }];
         BOOL on = isfinite(own) && fabs(own - kmh) < 0.01;
         preset = preset || on;
@@ -2373,6 +2391,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 }
 
 - (void)clearRouteDraft {
+    self.draftLimitFactor = 0;
     [self invalidateRouteDraft];
     for (MKPointAnnotation *pin in self.routeStops) [self.mapView removeAnnotation:pin];
     [self.routeStops removeAllObjects];
@@ -2633,6 +2652,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     [self addRouteOverlays];
     [self focusMapOnRect:self.routePolyline.boundingMapRect animated:LSMapAnimationsEnabled()];
     if (drawIn) [self waitToDrawRoute:self.routeDrawRevision attempt:0 lastRect:MKMapRectNull];
+    [self refreshRoads];
 }
 
 - (MKDirections *)directionsForRequest:(MKDirectionsRequest *)request {
@@ -2958,11 +2978,37 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     options.accelerationProfile = (LSAccelerationProfile)store.accelerationProfile;
     options.stopDwell = store.stopDwell;
     options.variation = store.speedVariation;
+    options.followsLimits = store.roadLimits;
+    options.limitFactor = [self limitFactor];
+    options.stopsAtLights = store.roadLights;
+    options.losesSignal = store.roadTunnels;
+    options.followsTraffic = store.roadTraffic;
     // A playing run keeps its pattern; the next one plays the one its trip time was worked out with.
     options.variationSeed = [self isPlayingDraft] ? LSRouteSimulator.shared.options.variationSeed : self.draftVariationSeed;
     options.recordedPace = self.draftRecordedPace && self.fetchedRoute.hasTiming;
     options.paceMultiplier = isfinite(self.draftPaceMultiplier) && self.draftPaceMultiplier >= 0.1 ? self.draftPaceMultiplier : 1;
     return options.isValid ? options : [LSPlaybackOptions optionsWithSpeedKmh:5];
+}
+
+- (LSRoute *)currentVersionOfRoute:(LSRoute *)route {
+    LSRoute *draft = self.fetchedRoute;
+    return draft && [draft hasSamePathAs:route] && draft.legs.count == route.legs.count ? draft : route;
+}
+
+// The planner shows a route with the way it plays, and changes to one setting send them all.
+- (void)adoptSettingsOfOptions:(LSPlaybackOptions *)options roads:(BOOL)roads {
+    PersistenceManager *store = PersistenceManager.shared;
+    store.smoothMotion = options.smooth;
+    store.accelerationProfile = options.accelerationProfile;
+    store.stopDwell = options.stopDwell;
+    // Off too, once a variation was ever chosen; before that, Jog and Run may still bring theirs.
+    if (options.variation > 0 || store.speedVariationWasChosen) store.speedVariation = options.variation;
+    if (!roads) return;
+    store.roadLimits = options.followsLimits;
+    self.draftLimitFactor = options.limitFactor;
+    store.roadLights = options.stopsAtLights;
+    store.roadTunnels = options.losesSignal;
+    store.roadTraffic = options.followsTraffic;
 }
 
 - (BOOL)isPlayingDraft {
@@ -3727,8 +3773,10 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     LSTransportMode mode = LSTransportModeForKmh(self.draftSpeedKmh);
     for (UIButton *chip in self.speedChips) {
         double kmh = LSPresetSpeedKmh((LSTransportMode)chip.tag);
-        LSSetChipSubtitle(chip, LSSpeedText(kmh));
-        chip.accessibilityValue = LSSpokenSpeed(kmh);
+        // With the limits on, Drive has no one speed.
+        BOOL limits = [self draftDrives] && [self followsLimitsOnPath:MKDirectionsTransportTypeAutomobile speed:kmh];
+        LSSetChipSubtitle(chip, limits ? @"Speed limits" : LSSpeedText(kmh));
+        chip.accessibilityValue = limits ? [self limitsPhrase] : LSSpokenSpeed(kmh);
         LSSetChipSelected(chip, !self.draftRecordedPace && chip.tag == (NSInteger)mode);
     }
     BOOL custom = !self.draftRecordedPace && mode == LSTransportModeCustom;
@@ -3759,6 +3807,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     NSUInteger stops = route ? route.plannedStopCount : self.routeStops.count;
     self.waitButton.hidden = stops == 0 || self.draftRecordedPace;
     LSSetChipTitle(self.waitButton, store.stopDwell > 0 ? [NSString stringWithFormat:@"Wait %@ at stops", LSWaitText(store.stopDwell)] : @"No wait at stops");
+    [self updateRoadsRow];
     [self updateTripSummary];
     [self updateRouteStatus];
     [self syncRouteCasing];
@@ -3805,16 +3854,19 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         stops.superview.hidden = count == 0;
         PersistenceManager *store = PersistenceManager.shared;
         NSString *path = route.fromTrack ? @"Recorded track" : LSPathName(route.transportType);
-        NSString *pace = options.recordedPace
+        BOOL limits = !options.recordedPace && !route.fromTrack && route.road.limits.length && [self followsLimitsOnPath:route.transportType speed:self.draftSpeedKmh];
+        NSString *pace = limits ? [NSString stringWithFormat:@"at %@", [self limitsPhrase]] : options.recordedPace
             ? (fabs(options.paceMultiplier - 1) > 0.01 ? [NSString stringWithFormat:@"recorded pace ×%@", LSFormatDecimal(options.paceMultiplier, 2)] : @"recorded pace")
             : [NSString stringWithFormat:@"at %@", LSSpeedText(self.draftSpeedKmh)];
         if (!route.fromTrack && route.hasLegSettings) {
             // "Driving and walking paths · at 50 and 5 km/h": each kind once, in the order driven.
             NSMutableArray<NSString *> *paths = [NSMutableArray array], *speeds = [NSMutableArray array];
+            BOOL anyLimits = NO;
             for (LSRouteLeg *leg in route.legs) {
                 NSString *kind = LSPathKind(leg.transportType);
                 if (![paths containsObject:kind]) [paths addObject:kind];
                 double kmh = leg.hasOwnSpeed ? leg.speedKmh : self.draftSpeedKmh;
+                if (route.road.limits.length && [self followsLimitsOnPath:leg.transportType speed:kmh]) { anyLimits = YES; continue; }
                 NSString *speed = LSSpeedNumber(kmh);
                 if (![speeds containsObject:speed]) [speeds addObject:speed];
             }
@@ -3824,7 +3876,9 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
             } else {
                 path = LSPathName(route.legs.firstObject.transportType);
             }
-            pace = [NSString stringWithFormat:@"at %@ %@", [NSListFormatter localizedStringByJoiningStrings:speeds], LSSpeedUnit()];
+            NSString *numbers = speeds.count ? [NSString stringWithFormat:@"%@ %@", [NSListFormatter localizedStringByJoiningStrings:speeds], LSSpeedUnit()] : nil;
+            if (anyLimits) pace = numbers ? [NSString stringWithFormat:@"at %@, then %@", [self limitsPhrase], numbers] : [NSString stringWithFormat:@"at %@", [self limitsPhrase]];
+            else pace = [NSString stringWithFormat:@"at %@", numbers];
         }
         NSString *motion = options.recordedPace ? nil : (store.smoothMotion ? @"smooth motion" : (options.variation ? @"varied speed" : @"steady speed"));
         if (motion && store.smoothMotion && options.variation) motion = @"smooth motion, varied speed";
@@ -3832,6 +3886,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         if (motion) [parts addObject:motion];
         NSString *waits = options.recordedPace ? nil : [self waitSummaryOfRoute:route];
         if (waits) [parts addObject:waits];
+        [parts addObjectsFromArray:[self roadSummaryOfRoute:route options:options]];
         self.routeSummary.text = [parts componentsJoinedByString:@" · "];
     } else {
         self.routeSummary.text = @"";
@@ -3859,7 +3914,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     dispatch_block_t start = ^{
         typeof(self) self = weakSelf;
         if (!self || self.closed) return;
-        if ([LSSessionController.shared startRoute:route options:options]) {
+        if ([LSSessionController.shared startRoute:[self currentVersionOfRoute:route] options:options]) {
             self.routeDraftChanged = NO;
             // The next run varies its speed in other places.
             self.draftVariationSeed = LSNewVariationSeed();
@@ -3897,6 +3952,8 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     // Nobody runs at one exact speed. Until a variation is chosen, Jog and Run bring a small one.
     BOOL varies = (mode == LSTransportModeJogging || mode == LSTransportModeRunning) && !PersistenceManager.shared.speedVariationWasChosen;
     if (varies) PersistenceManager.shared.speedVariation = 2;
+    // Back to the limit itself after going over or under it.
+    if (mode == LSTransportModeDriving) { PersistenceManager.shared.roadLimitFactor = 1; self.draftLimitFactor = 0; }
     [self setPlaybackSpeed:LSPresetSpeedKmh(mode)];
     if (varies) [self showMessage:@"The pace varies a little, like a person’s. Change that below, under motion." symbol:@"waveform.path"];
 }
@@ -3935,6 +3992,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         self.draftRecordedPace = options.recordedPace;
         self.draftPaceMultiplier = options.paceMultiplier;
         if (!options.recordedPace) self.draftSpeedKmh = options.speedKmh;
+        if (fabs(options.limitFactor - [self limitFactor]) > 0.001) self.draftLimitFactor = options.limitFactor;
     }
     [self updateRouteUI];
     LSBump(self.liveSpeedLabel);
@@ -4091,8 +4149,9 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     NSUInteger reached = complete ? planned : MIN(planned, engine.plannedStopsReached);
     BOOL paused = active && engine.isPaused;
     BOOL waiting = active && !paused && engine.isWaitingAtStop;
+    BOOL held = active && !paused && engine.isHeldUp, lost = active && engine.signalLost;
     gauge.bar.stopsPassed = reached;
-    gauge.bar.fillColor = paused || waiting ? LSCachedWarningColor() : LSCachedRouteColor();
+    gauge.bar.fillColor = paused || waiting || held || lost ? LSCachedWarningColor() : LSCachedRouteColor();
     [gauge.bar setProgress:progress animated:YES];
     LSSetText(gauge.percentLabel, LSPercentText(progress));
 
@@ -4111,8 +4170,10 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         NSTimeInterval timeLeft = [engine remainingTimeEstimate];
         NSString *state = paused ? @"Paused" : (waiting ? [NSString stringWithFormat:@"Waiting at stop %lu", (unsigned long)MAX((NSUInteger)1, reached)] : @"Moving");
         NSString *symbol = paused ? @"pause.circle.fill" : (waiting ? @"hourglass" : @"location.north.line.fill");
+        if (held) { state = LSHaltName(engine.heldUpBy); symbol = engine.heldUpBy == LSMotionHaltGate ? @"hand.raised.fill" : @"exclamationmark.octagon.fill"; }
+        else if (lost && !paused) { state = @"In a tunnel"; symbol = @"antenna.radiowaves.left.and.right.slash"; }
         // No pulse here: the header's status chip already pulses and the knob glides.
-        [gauge.stateChip setTitle:state symbol:symbol color:paused || waiting ? LSWarningColor() : LSSuccessColor() active:NO];
+        [gauge.stateChip setTitle:state symbol:symbol color:paused || waiting || held || lost ? LSWarningColor() : LSSuccessColor() active:NO];
         [gauge.timeLeft setValue:LSTimeText(timeLeft, NO) caption:@"left" spoken:LSTimeText(timeLeft, YES)];
         double kmh = engine.currentSpeed * 3.6;
         [gauge.speedNow setValue:LSSpeedText(kmh) caption:@"now" spoken:LSSpokenSpeed(kmh)];
@@ -4122,6 +4183,8 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         LSSetText(gauge.etaLabel, knownArrival ? [NSString stringWithFormat:@"Arrives %@", LSClockTime([NSDate dateWithTimeIntervalSinceNow:timeLeft])] : @"");
         if (paused) detail = @"Paused. The location stays put until you resume.";
         else if (waiting) detail = [NSString stringWithFormat:@"Moving on in %@.", LSClock(engine.waitRemaining)];
+        else if (held) detail = [NSString stringWithFormat:@"Moving on in %@.", LSClock(engine.heldUpRemaining)];
+        if (lost) detail = [NSString stringWithFormat:@"%@%@No signal: your app keeps the last spot from before the tunnel until the exit.", detail, detail.length ? @" " : @""];
         [spoken addObjectsFromArray:@[state, [NSString stringWithFormat:@"%@ left", LSTimeText(timeLeft, YES)],
                                       [NSString stringWithFormat:@"%@ to go", LSSpokenDistance(remaining)], LSPercentText(progress),
                                       [NSString stringWithFormat:@"%@ now", LSSpokenSpeed(kmh)]]];
@@ -4135,10 +4198,17 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         LSSetText(gauge.speedLabel, recorded ? [NSString stringWithFormat:@"Recorded pace ×%@", LSFormatDecimal(options.paceMultiplier, 2)]
                                              : [NSString stringWithFormat:legOwn ? @"Set to %@ on this leg" : @"Set to %@", LSSpeedText(set)]);
         gauge.speedLabel.accessibilityLabel = legOwn ? @"Speed on this leg" : @"Playback speed";
-        gauge.speedLabel.accessibilityValue = recorded ? [NSString stringWithFormat:@"%@ times the recorded pace", LSFormatDecimal(options.paceMultiplier, 2)] : LSSpokenSpeed(set);
+        // At the speed of the road, Slower and Faster say how far under or over it to go.
+        BOOL limits = engine.currentLegFollowsRoad;
+        if (limits) {
+            LSSetText(gauge.speedLabel, LSRoadSpeedText(engine, NO));
+            gauge.speedLabel.accessibilityLabel = @"Speed of the road";
+        }
+        gauge.speedLabel.accessibilityValue = limits ? LSRoadSpeedText(engine, YES) : recorded ? [NSString stringWithFormat:@"%@ times the recorded pace", LSFormatDecimal(options.paceMultiplier, 2)] : LSSpokenSpeed(set);
         BOOL miles = LSUsesMiles();
         BOOL fastest = recorded ? options.paceMultiplier >= kLSFastestPace - 0.001 : LSNextSpeedKmh(set, 1, miles) <= set + 0.01;
         BOOL slowest = recorded ? options.paceMultiplier <= kLSSlowestPace + 0.001 : LSNextSpeedKmh(set, -1, miles) >= set - 0.01;
+        if (limits) { fastest = options.limitFactor > 1.499; slowest = options.limitFactor < 0.501; }
         if (gauge.fasterButton.enabled == fastest) gauge.fasterButton.enabled = !fastest;
         if (gauge.slowerButton.enabled == slowest) gauge.slowerButton.enabled = !slowest;
         gauge.fasterButton.accessibilityValue = fastest ? @"Fastest speed" : nil;
@@ -4336,13 +4406,16 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         return;
     }
     __weak typeof(self) weakSelf = self;
+    LSRoute *asked = route;
+    LSRoutePlayback *playback = ([self currentVersionOfRoute:route] == self.fetchedRoute ? [self draftOptions] : LSRouteSimulator.shared.options).playback;
     [self promptRouteName:route.name title:@"Save route" button:@"Save" save:^BOOL(NSString *name) {
         typeof(self) self = weakSelf;
         if (!self) return NO;
+        LSRoute *route = [self currentVersionOfRoute:asked];
         // The whole definition: places, path, and the speed, motion and waits it plays with.
         LSRouteArchive *archive = route.archive;
         archive.name = name;
-        archive.playback = (self.fetchedRoute == route ? [self draftOptions] : LSRouteSimulator.shared.options).playback;
+        archive.playback = playback;
         BOOL saved = [LSRouteStore.shared addRoute:archive];
         if (saved) {
             self.savedRouteSource = route;
@@ -4398,12 +4471,9 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     if (options) {
         self.draftSpeedKmh = options.speedKmh;
         self.draftPaceMultiplier = options.paceMultiplier;
-        PersistenceManager *store = PersistenceManager.shared;
-        store.smoothMotion = options.smooth;
-        store.accelerationProfile = options.accelerationProfile;
-        store.stopDwell = options.stopDwell;
-        // Off too, once a variation was ever chosen; before that, Jog and Run may still bring theirs.
-        if (options.variation > 0 || store.speedVariationWasChosen) store.speedVariation = options.variation;
+        // Routes saved before the road switches existed leave them as they are, and so do tracks,
+        // which have no use for them.
+        [self adoptSettingsOfOptions:options roads:archive.playback.choosesRoads && !archive.fromTrack];
     }
     if (!route) {
         // Only its places survived: look the streets up again, as for a new draft.

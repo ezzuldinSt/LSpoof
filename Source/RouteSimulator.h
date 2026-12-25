@@ -5,6 +5,10 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+// A leg on the driving path at the Drive speed: it follows the limits and the traffic when those
+// are on. Any other speed was picked on purpose and stays.
+FOUNDATION_EXPORT BOOL LSIsRoadSpeed(MKDirectionsTransportType path, double kmh);
+
 typedef NS_ENUM(NSInteger, LSTransportMode) {
     LSTransportModeWalking,
     LSTransportModeCycling,
@@ -41,6 +45,15 @@ typedef NS_ENUM(NSInteger, LSAccelerationProfile) {
 // recordedPace. The seed picks the pattern; the session gives each new run its own.
 @property (nonatomic) NSInteger variation;
 @property (nonatomic) NSUInteger variationSeed;
+// How driving legs treat the road they are on (#34), where LSRoute.road and its traffic times
+// know it. Following limits and traffic is what Drive means then: a leg set to another speed
+// keeps to that. limitFactor is 1 for the limit itself, or for the speed the traffic leaves, 1.1
+// for a tenth over it.
+@property (nonatomic) BOOL followsLimits;
+@property (nonatomic) double limitFactor;
+@property (nonatomic) BOOL stopsAtLights;
+@property (nonatomic) BOOL losesSignal;
+@property (nonatomic) BOOL followsTraffic;
 // Preset speeds map to their modes.
 + (instancetype)optionsWithSpeedKmh:(double)kmh;
 - (double)speedKmh;
@@ -81,6 +94,19 @@ typedef NS_ENUM(NSInteger, LSAccelerationProfile) {
 @property (nonatomic, readonly) BOOL isPaused;
 @property (nonatomic, readonly) BOOL isWaitingAtStop;
 @property (nonatomic, readonly) NSTimeInterval waitRemaining;
+// Held up on the road: at a red light, a stop sign or a gate (an LSMotionHaltKind).
+@property (nonatomic, readonly) BOOL isHeldUp;
+@property (nonatomic, readonly) int heldUpBy;
+@property (nonatomic, readonly) NSTimeInterval heldUpRemaining;
+// Inside a tunnel, with losesSignal on: the app gets no positions.
+@property (nonatomic, readonly) BOOL signalLost;
+// The current leg plays at the speed of the road. The limit there in km/h, before limitFactor,
+// and whether it is posted; NAN where it is not known, and the leg then plays at setSpeedKmh.
+@property (nonatomic, readonly) BOOL currentLegFollowsLimits;
+// Its speed comes from the limits, the traffic or both, and limitFactor changes it.
+@property (nonatomic, readonly) BOOL currentLegFollowsRoad;
+@property (nonatomic, readonly) double roadLimitKmh;
+@property (nonatomic, readonly) BOOL roadLimitIsPosted;
 @property (nonatomic, readonly) CLLocationCoordinate2D currentCoordinate;
 @property (nonatomic, readonly) CLLocationDirection currentHeading;
 // m/s at this moment, including acceleration, braking and waits.
@@ -108,6 +134,8 @@ typedef NS_ENUM(NSInteger, LSAccelerationProfile) {
 // Seconds left at the current options, including waits. Cached for a few seconds.
 - (NSTimeInterval)remainingTimeEstimate;
 
+// Whether the app would get no position at this place, meters along the route.
++ (BOOL)signalLostAt:(double)covered onRoute:(LSRoute *)route options:(LSPlaybackOptions *)options;
 + (double)speedMetersPerSecondForMode:(LSTransportMode)mode customSpeedKmh:(double)customSpeedKmh;
 + (double)horizontalAccuracyForMode:(LSTransportMode)mode;
 + (NSTimeInterval)estimatedDurationForRoute:(LSRoute *)route options:(LSPlaybackOptions *)options;

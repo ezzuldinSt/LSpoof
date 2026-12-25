@@ -158,6 +158,11 @@ typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpo
 - (void)openTrackFile;
 - (void)importTrackAtURL:(NSURL *)url;
 - (nullable LSPlaybackOptions *)draftOptions;
+// The planner's own copy of a route it had when a question was asked: a lookup may have added what
+// is known about its roads since. The route itself when the planner has another one now.
+- (LSRoute *)currentVersionOfRoute:(LSRoute *)route;
+// A playback setting changed: the playing draft takes it, with a message, and the panel shows it.
+- (void)optionsChanged:(nullable NSString *)message;
 // Saved routes and resume (#20).
 - (void)saveCurrentRoute;
 // Fills the planner with a saved route as a draft; start also starts it (asking first when
@@ -190,6 +195,18 @@ typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpo
 - (void)refreshDrawing;
 - (nullable MKOverlayRenderer *)drawRendererForOverlay:(id<MKOverlay>)overlay;
 @end
+
+// Recording where the phone really goes (#34; MapPickerViewController+Record.m).
+@interface MapPickerViewController (LSRecordUI)
+- (UIView *)buildRecordCard;
+- (void)updateRecordCard;
+- (void)recordTapped;
+// After Stop: a name, then Saved routes and, if wanted, a GPX, TCX or FIT file.
+- (void)finishRecording;
+@end
+// Writes LSTrackPoint values as a "GPX", "TCX" or "FIT" file in the temporary folder. Not on the
+// main thread for long tracks. nil when it could not be written.
+FOUNDATION_EXPORT NSURL * _Nullable LSWriteTrackFile(NSData *trackPoints, NSString *name, NSString * _Nullable activity, NSString *format);
 
 @interface MapPickerViewController (LSBookmarksUI)
 - (void)buildSavedUI;
@@ -298,6 +315,42 @@ typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpo
 @property (nonatomic, strong, nullable) UIView *drawBar;
 @property (nonatomic, strong, nullable) UILabel *drawLabel;
 @property (nonatomic, strong, nullable) UIButton *drawUndoButton;
+@end
+// How a drive treats the road it is on (#34; MapPickerViewController+Roads.m).
+@interface MapPickerViewController (LSRoadsUI)
+- (UIView *)buildRoadsRow;
+- (void)updateRoadsRow;
+// Asks for what the draft's switches need and its route lacks.
+- (void)refreshRoads;
+- (void)roadsChanged:(NSNotification *)note;
+// The draft has a part on the driving path, whose roads can be known.
+- (BOOL)draftDrives;
+// A leg at this speed on this path is driven at the limits.
+- (BOOL)followsLimitsOnPath:(MKDirectionsTransportType)path speed:(double)kmh;
+- (double)limitFactor;
+// "the speed limits", "10 % over the limits".
+- (NSString *)limitsPhrase;
+// "stops at lights", "in current traffic" and so on, for the route summary.
+- (NSArray<NSString *> *)roadSummaryOfRoute:(LSRoute *)route options:(LSPlaybackOptions *)options;
+@end
+
+@interface MapPickerViewController () // Roads
+@property (nonatomic, strong) UIButton *roadsButton;
+// How far over or under the limits this route goes, when Slower, Faster or a saved route set it
+// for this one only; 0 for the setting in the menu.
+@property (nonatomic) double draftLimitFactor;
+@property (nonatomic, strong) UILabel *roadsLabel;
+@property (nonatomic, strong) UIView *roadsWrap;
+@end
+@interface MapPickerViewController () // Recorder (#34; MapPickerViewController+Record.m)
+@property (nonatomic, strong) UIButton *recordButton;
+@property (nonatomic, strong) UIView *recordCard;
+@property (nonatomic, strong) LSStatusChip *recordChip;
+@property (nonatomic, strong) UILabel *recordTime;
+@property (nonatomic, strong) UILabel *recordDetail;
+@property (nonatomic, strong) UILabel *recordNote;
+@property (nonatomic, strong) UIButton *recordPrimary;
+@property (nonatomic, strong) UIButton *recordSecondary;
 @end
 @interface MapPickerViewController (LSRouteMapStyle)
 // Called by the map delegate in MapPickerViewController.m. Return nil to use the default renderer.

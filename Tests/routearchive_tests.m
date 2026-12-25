@@ -374,6 +374,44 @@ static void TestStore(void) {
     [NSFileManager.defaultManager removeItemAtURL:[file URLByDeletingLastPathComponent] error:NULL];
 }
 
+static void TestRoad(void) {
+    LSRouteArchive *route = SampleRoute();
+    route.road = @{ @"limits": @[ @[ @0, @200, @50, @1 ] ], @"later": @"kept" };
+    route.trafficDate = [NSDate dateWithTimeIntervalSince1970:1.8e9];
+    route.legs = @[ [LSArchivedLeg legWithPath:@"driving" speedKmh:NAN end:80 expectedTravelTime:60 trafficTime:95],
+                    [LSArchivedLeg legWithPath:@"walking" speedKmh:5 end:200 expectedTravelTime:90] ];
+    LSRoutePlayback *playback = [[LSRoutePlayback alloc] init];
+    CHECK(!playback.followsLimits && playback.limitFactor == 1 && [playback dictionaryRepresentation].count == 6, "roads are off and leave no trace");
+    playback.speedKmh = 50;
+    playback.followsLimits = YES; playback.limitFactor = 1.1; playback.stopsAtLights = YES; playback.losesSignal = YES; playback.followsTraffic = YES;
+    playback.variationSeed = 77;
+    route.playback = playback;
+    LSRouteArchive *back = [LSRouteArchive archiveFromDictionary:ThroughJSON([route dictionaryRepresentation]) error:NULL];
+    CHECK([back.road isEqual:route.road] && NEAR(back.trafficDate.timeIntervalSince1970, 1.8e9, 0.01), "what is known about the roads is kept as it is");
+    CHECK([[back.legs objectAtIndex:0] trafficTime] == 95 && isnan([[back.legs objectAtIndex:1] trafficTime]), "traffic per leg");
+    playback = back.playback;
+    CHECK(playback.followsLimits && NEAR(playback.limitFactor, 1.1, 1e-9) && playback.stopsAtLights && playback.losesSignal && playback.followsTraffic, "the switches are kept");
+    CHECK(playback.choosesRoads, "and known to be chosen");
+    LSRoutePlayback *off = [[LSRoutePlayback alloc] init];
+    CHECK(![LSRoutePlayback playbackFromDictionary:ThroughJSON([off dictionaryRepresentation])].choosesRoads, "an older route says nothing about them");
+    off.choosesRoads = YES;
+    off = [LSRoutePlayback playbackFromDictionary:ThroughJSON([off dictionaryRepresentation])];
+    CHECK(off.choosesRoads && !off.followsLimits && !off.followsTraffic, "a newer one can say that they are off");
+    CHECK(playback.variationSeed == 77, "with the seed that says which lights are red");
+    CHECK([[playback copy] followsTraffic] && NEAR([[playback copy] limitFactor], 1.1, 1e-9), "copies too");
+    LSRouteArchive *copy = [back copy];
+    CHECK([copy.road isEqual:route.road] && copy.trafficDate, "and copies of the route");
+    playback.limitFactor = 9;
+    CHECK(!playback.isValid, "nine times the limit is no setting");
+    NSMutableDictionary *odd = [NSMutableDictionary dictionaryWithDictionary:[back.playback dictionaryRepresentation]];
+    [odd setObject:@9 forKey:@"limitFactor"];
+    CHECK([LSRoutePlayback playbackFromDictionary:odd].limitFactor == 1, "read back it counts as the limit itself");
+    NSMutableDictionary *damaged = ThroughJSON([route dictionaryRepresentation]);
+    [[damaged objectForKey:@"geometry"] setObject:@"zz" forKey:@"coords"];
+    back = [LSRouteArchive archiveFromDictionary:damaged error:NULL];
+    CHECK(back && !back.road && !back.trafficDate, "without its path the road data goes too");
+}
+
 int main(void) {
     @autoreleasepool {
         TestRoundTrip();
@@ -382,6 +420,7 @@ int main(void) {
     TestWaitsAndVariation();
         TestDamage();
         TestLegs();
+        TestRoad();
         TestPlacesAndNames();
         TestCheckpoint();
         TestStore();

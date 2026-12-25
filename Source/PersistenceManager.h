@@ -31,6 +31,15 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) NSInteger speedVariation;
 // NO until a variation (off included) is chosen or restored.
 @property (nonatomic, readonly) BOOL speedVariationWasChosen;
+// How driving legs treat the road (#34): at its speed limits, waiting at lights and signs,
+// without signal in tunnels, and in the current traffic.
+@property (nonatomic, assign) BOOL roadLimits;
+@property (nonatomic, assign) BOOL roadLights;
+@property (nonatomic, assign) BOOL roadTunnels;
+@property (nonatomic, assign) BOOL roadTraffic;
+@property (nonatomic, assign) double roadLimitFactor;    // 0.5 to 1.5 times the limit.
+// The user agreed that a route's line goes to OpenStreetMap's public servers. Never backed up.
+@property (nonatomic, assign) BOOL roadLookupAllowed;
 @property (nonatomic, assign) BOOL continueInBackground;
 // Wander radius for the held location when it came from a saved place with its own
 // radius: NAN uses the global setting, 0 turns wandering off, otherwise meters.

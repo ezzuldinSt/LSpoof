@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the host tests for the parts of LSpoof that don't need UIKit: the motion
-# model, the track codecs, GPX/TCX/FIT reading and writing, map links, and the saved
+# model, the track codecs, the recorder's filter, GPX/TCX/FIT reading and writing, map links, and the saved
 # route format.
 #
 #   Tests/run.sh          # all tests
@@ -36,6 +36,10 @@ run motion_tests
 "$CC" -std=c11 -O1 -g -Wall -Wextra $SANITIZE -o "$OUT/codec_tests" \
     Tests/codec_tests.c Source/LSTrackCodec.c -lm
 run codec_tests
+# shellcheck disable=SC2086
+"$CC" -std=c11 -O1 -g -Wall -Wextra $SANITIZE -o "$OUT/record_tests" \
+    Tests/record_tests.c Source/LSRecordLog.c -lm
+run record_tests
 
 if [ "${1:-all}" = "c" ]; then exit "$FAILED"; fi
 
@@ -65,5 +69,7 @@ build_objc "$OUT/maplinks_tests" Tests/maplinks_tests.m Source/LSMapLinks.m
 run maplinks_tests
 build_objc "$OUT/routearchive_tests" Tests/routearchive_tests.m Source/LSRouteArchive.m Source/LSRouteStore.m
 run routearchive_tests
+build_objc "$OUT/road_tests" Tests/road_tests.m Source/LSRoadData.m Source/LSRoadMatch.c
+run road_tests
 
 exit "$FAILED"
