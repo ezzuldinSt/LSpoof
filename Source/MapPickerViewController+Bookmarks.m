@@ -1118,6 +1118,11 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
 }
 - (void)toggleSavedEditing {
     [self.savedFilterField resignFirstResponder];
+    if (!self.savedTable.editing) {
+        for (NSIndexPath *path in self.savedTable.indexPathsForVisibleRows) {
+            if (path.section == 0) [self.savedTable cellForRowAtIndexPath:path].showsReorderControl = YES;
+        }
+    }
     [self.savedTable setEditing:!self.savedTable.editing animated:LSMapAnimationsEnabled()];
     LSHapticSelection();
     [self updateEditButton];
@@ -1258,7 +1263,8 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     cell.moreButton.accessibilityLabel = [NSString stringWithFormat:@"Actions for %@", name];
     cell.accessoryView = cell.moreButton;
     cell.accessoryType = UITableViewCellAccessoryNone;
-    cell.showsReorderControl = saved;
+    // Only while reordering: a row that kept it was once left with a handle after a delete.
+    cell.showsReorderControl = saved && self.savedTable.editing;
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     cell.accessibilityLabel = name;
     cell.accessibilityValue = [spoken componentsJoinedByString:@", "];
