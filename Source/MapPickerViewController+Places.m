@@ -117,6 +117,7 @@ static NSString *LSTurnName(BOOL clockwise) { return clockwise ? @"Clockwise" : 
         [items addObject:[UIMenu menuWithTitle:@"Goes around" image:nil identifier:nil options:UIMenuOptionsDisplayInline | UIMenuOptionsSingleSelection children:turns]];
     }
     NSMutableArray<UIMenuElement *> *building = [NSMutableArray arrayWithObject:[self buildingItemForPlace:place visit:visit]];
+    if (visit.isShapeKnown) [building addObject:[self mapErrorItem]]; // Found, or missing from the map.
     if (LSRoads.mayLookUpBuildings) {
         UIAction *stop = [UIAction actionWithTitle:@"Stop asking OpenStreetMap" image:[UIImage systemImageNamed:@"hand.raised"] identifier:nil handler:^(__unused UIAction *item) { [weakSelf forbidRoadLookup]; }];
         stop.subtitle = @"Real roads too, if they are on";

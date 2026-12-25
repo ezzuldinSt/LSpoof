@@ -227,7 +227,7 @@ While it plays, the top of the Route tab shows the **time left**, your speed, th
   - **Drive-thru:** goes around the building at no more than 8 km/h (5 mph), stops for 1 to 2 minutes at the speaker and again at the window, then drives on. **Wait here** sets another time for both stops.
   - **Gate** (stops only): waits a minute, or as long as **Wait here** says.
   - **Goes around** picks counterclockwise or clockwise.
-  - The path around it has a usual size. **Use the real building** asks OpenStreetMap for the building's outline and, where it's mapped, the drive-thru's lane. It sends the coordinates of that place, and asks you before the first time. **Stop asking OpenStreetMap**, in the same menu, takes that back.
+  - The path around it has a usual size. **Use the real building** asks OpenStreetMap for the building's outline and, where it's mapped, the drive-thru's lane. It sends the coordinates of that place, and asks you before the first time. **Stop asking OpenStreetMap**, in the same menu, takes that back, and **Report a map error** opens OpenStreetMap's page for wrong or missing buildings.
 - **Finish in** works out the speed for you:
   - **Match Apple Maps** uses Apple's arrival estimate (not with direct paths, which Apple Maps knows no time for);
   - **As recorded** keeps a track's own timing;
@@ -253,7 +253,7 @@ While it plays, the top of the Route tab shows the **time left**, your speed, th
 
 Turning on the limits or the lights also turns on **Smooth** motion, so the location brakes and speeds up like a car, and the first time the limits come on, the speed varies a little (**2**).
 
-**Where it comes from.** Limits, lights, signs, gates and tunnels are OpenStreetMap's, so they are as complete as its map of the area: the line under the menu says how much is known for your route. LSpoof asks before it uses them for the first time, because the line of your driving route, with its start and end, goes to two public servers, `valhalla1.openstreetmap.de` and `overpass-api.de`. They're only asked while one of the first three is on, or for the building at a stop marked as a garage or drive-thru. What was found is saved with the route, so a saved route plays the same offline. Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+**Where it comes from.** Limits, lights, signs, gates and tunnels are OpenStreetMap's, so they are as complete as its map of the area: the line under the menu says how much is known for your route. LSpoof asks before it uses them for the first time, because the line of your driving route, with its start and end, goes to two public servers, `valhalla1.openstreetmap.de` and `overpass-api.de`. They're only asked while one of the first three is on, or for the building at a stop marked as a garage or drive-thru. What was found is saved with the route, so a saved route plays the same offline. If something is wrong or missing on the map, **Report a map error**, in the same menu, opens OpenStreetMap's [page for reporting it](https://www.openstreetmap.org/fixthemap). Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 
 </details>
 

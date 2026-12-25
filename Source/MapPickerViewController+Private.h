@@ -335,6 +335,7 @@ FOUNDATION_EXPORT NSURL * _Nullable LSWriteTrackFile(NSData *trackPoints, NSStri
 - (void)askForRoadLookup:(dispatch_block_t)allowed;
 // Takes back every yes to OpenStreetMap's servers.
 - (void)forbidRoadLookup;
+- (UIAction *)mapErrorItem; // Goes wherever OpenStreetMap's data is shown.
 // The draft has a part on the driving path, whose roads can be known.
 - (BOOL)draftDrives;
 // A leg at this speed on this path is driven at the limits.

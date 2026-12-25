@@ -222,6 +222,7 @@ static NSString *LSCounted(NSUInteger count, NSString *one, NSString *many) {
         [more addObject:[UIAction actionWithTitle:@"Update the traffic" image:[UIImage systemImageNamed:@"arrow.triangle.2.circlepath"] identifier:nil
                                           handler:^(__unused UIAction *item) { [LSRoads.shared updateTrafficForRoute:route]; }]];
     }
+    if (route.road) [more addObject:[self mapErrorItem]];
     if (store.roadLookupAllowed) {
         UIAction *stop = [UIAction actionWithTitle:@"Stop asking OpenStreetMap" image:[UIImage systemImageNamed:@"hand.raised"] identifier:nil
                                            handler:^(__unused UIAction *item) { [weakSelf forbidRoadLookup]; }];
@@ -230,6 +231,18 @@ static NSString *LSCounted(NSUInteger count, NSString *one, NSString *many) {
     }
     [items addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:more]];
     return items;
+}
+
+// The servers' terms ask for this link next to what comes from OpenStreetMap.
+- (UIAction *)mapErrorItem {
+    __weak typeof(self) weakSelf = self;
+    UIAction *action = [UIAction actionWithTitle:@"Report a map error" image:[UIImage systemImageNamed:@"exclamationmark.bubble"] identifier:nil handler:^(__unused UIAction *item) {
+        [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://www.openstreetmap.org/fixthemap"] options:@{} completionHandler:^(BOOL opened) {
+            if (!opened) [weakSelf showMessage:@"Couldn’t open openstreetmap.org/fixthemap." symbol:@"exclamationmark.triangle.fill"];
+        }];
+    }];
+    action.subtitle = @"Opens OpenStreetMap’s page in your browser";
+    return action;
 }
 
 #pragma mark - Switching
