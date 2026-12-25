@@ -7,6 +7,7 @@
 #import "LSRouteStore.h"
 #import "BookmarksManager.h"
 #import "PersistenceManager.h"
+#import "LSUnits.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 // Grouped-list geometry, like iOS Settings: a 30 pt badge, then the row's text. Separators
@@ -511,12 +512,15 @@ static UIView *LSSettingsInset(UIView *view) {
     wrap.layoutMarginsRelativeArrangement = YES;
     return wrap;
 }
-static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *footer) {
+static UIView *LSSettingsSectionWithNote(NSString *header, UIView *card, UILabel *note) {
     NSMutableArray<UIView *> *views = [NSMutableArray array];
     if (header) [views addObject:LSSettingsInset(LSSectionLabel(header))];
     [views addObject:card];
-    if (footer) [views addObject:LSSettingsInset(LSSettingsDetail(footer))];
+    if (note) [views addObject:LSSettingsInset(note)];
     return LSStack(views, LSSpaceS);
+}
+static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *footer) {
+    return LSSettingsSectionWithNote(header, card, footer ? LSSettingsDetail(footer) : nil);
 }
 
 #pragma mark - Controller
@@ -534,6 +538,9 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
 @property (nonatomic) double lastDetent;
 @property (nonatomic) CFTimeInterval lastDragTick;
 @property (nonatomic, strong) UIView *radiusRow;
+@property (nonatomic, strong) UILabel *wanderNote;
+@property (nonatomic, strong) UISegmentedControl *unitsSegment;
+@property (nonatomic, strong) UILabel *unitsDetail;
 @property (nonatomic, strong) UISwitch *fluctuationSwitch, *rememberSwitch, *realSwitch, *openerSwitch, *backgroundSwitch;
 @property (nonatomic, strong) LSSettingsActionRow *clipboardRestoreRow;
 @property (nonatomic, strong) UILabel *editedLabel;
@@ -646,6 +653,16 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
     self.realSwitch.on = self.original.showRealLocation;
     self.openerSwitch.on = self.original.showFloatingButton;
     self.backgroundSwitch.on = self.original.continueInBackground;
+    // In the order of LSUnitPreference.
+    self.unitsSegment = [[UISegmentedControl alloc] initWithItems:@[@"Automatic", @"km", @"Miles"]];
+    self.unitsSegment.translatesAutoresizingMaskIntoConstraints = NO;
+    self.unitsSegment.selectedSegmentIndex = self.original.units;
+    self.unitsSegment.accessibilityLabel = @"Units";
+    [self.unitsSegment setTitleTextAttributes:@{NSFontAttributeName: LSFont(UIFontTextStyleSubheadline, UIFontWeightSemibold, 20)} forState:UIControlStateNormal];
+    [self.unitsSegment.heightAnchor constraintGreaterThanOrEqualToConstant:36].active = YES;
+    [self.unitsSegment addTarget:self action:@selector(unitsChanged) forControlEvents:UIControlEventValueChanged];
+    self.unitsDetail = LSSettingsDetail(@"");
+    [self updateUnitsDetail];
 }
 - (NSString *)initialTextForField:(UITextField *)field {
     if (field == self.altitudeField) return LSFormatDecimal(self.original.altitude, 2);
@@ -714,8 +731,15 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
     self.radiusRow.accessibilityElements = @[self.radiusSlider, self.radiusField, self.radiusErrorRow.arrangedSubviews.lastObject];
     self.radiusRow.hidden = !self.fluctuationSwitch.on;
     self.radiusRow.alpha = self.fluctuationSwitch.on ? 1 : 0;
-    return LSSettingsSection(@"Wander", LSSettingsCard(@[toggle, self.radiusRow]),
-                             @"Drag the circle to resize it; its streets are about 100 m apart. Outdoors a phone is usually accurate to 5–20 m, so a small radius looks most natural. Saved places can set their own radius.");
+    self.wanderNote = LSSettingsDetail(@"");
+    [self updateWanderNote];
+    return LSSettingsSectionWithNote(@"Wander", LSSettingsCard(@[toggle, self.radiusRow]), self.wanderNote);
+}
+// The circle is explained only while it is there.
+- (void)updateWanderNote {
+    self.wanderNote.text = self.fluctuationSwitch.on
+        ? @"Drag the circle to resize it; its streets are about 100 m apart. Outdoors a phone is usually accurate to 5–20 m, so a small radius looks most natural. Saved places can set their own radius."
+        : @"Off, a held spot stays exactly where it is. Saved places can set their own radius.";
 }
 - (UIView *)screenSection {
     UIView *real = [self switchRow:@"Real location on map" detail:@"A separate marker; the app still sees the spoof"
@@ -724,7 +748,11 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
     UIView *opener = [self switchRow:@"Floating button" detail:@"Tap to open, hold for route controls"
                                 hint:@"A button you can drag anywhere over the app. Tap it to open this picker, or touch and hold it for quick route controls."
                               symbol:@"hand.tap.fill" color:LSAccentColor() control:self.openerSwitch separator:YES];
-    return LSSettingsSection(@"On screen", LSSettingsCard(@[real, opener]),
+    UILabel *name = LSSettingsTitle(@"Speed and distance");
+    UIStackView *text = LSStack(@[LSStack(@[name, self.unitsDetail], 2), self.unitsSegment], LSSpaceS);
+    LSSettingsReflowStack *content = LSSettingsFlow(@[LSIconBadge(@"speedometer", UIColor.systemBlueColor, kLSSettingsBadge), text], LSSpaceM, UIStackViewAlignmentTop, YES);
+    UIView *units = LSSettingsRow([[UIView alloc] init], content, YES, kLSSettingsInset);
+    return LSSettingsSection(@"On screen", LSSettingsCard(@[real, opener, units]),
                              @"With the button hidden, hold three fingers on the screen for a moment to open the picker.");
 }
 - (UIView *)routineSection {
@@ -859,6 +887,7 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
     if ([self fieldChanged:self.radiusField]) [names addObject:@"Wander radius"];
     if (self.realSwitch.on != self.original.showRealLocation) [names addObject:@"Real location on map"];
     if (self.openerSwitch.on != self.original.showFloatingButton) [names addObject:@"Floating button"];
+    if (self.unitsSegment.selectedSegmentIndex != self.original.units) [names addObject:@"Speed and distance"];
     if (self.backgroundSwitch.on != self.original.continueInBackground) [names addObject:@"Keep routes moving"];
     if (self.rememberSwitch.on != self.original.rememberLocation) [names addObject:@"Remember last selection"];
     return names;
@@ -971,6 +1000,16 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
     [self updateLiveDetailsAnimated:NO];
     [self updateEditedState];
 }
+- (void)unitsChanged {
+    LSHapticSelection();
+    [self updateUnitsDetail];
+    [self updateEditedState];
+}
+- (void)updateUnitsDetail {
+    BOOL miles = LSPreferenceUsesMiles(self.unitsSegment.selectedSegmentIndex);
+    NSString *units = miles ? @"Miles and mph" : @"Kilometers and km/h";
+    self.unitsDetail.text = self.unitsSegment.selectedSegmentIndex == LSUnitPreferenceAutomatic ? [units stringByAppendingString:@", from your region"] : units;
+}
 - (void)switchChanged:(UISwitch *)control {
     LSHapticSelection();
     if (control == self.fluctuationSwitch) [self setRadiusRowVisible:control.on];
@@ -979,6 +1018,7 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
 - (void)setRadiusRowVisible:(BOOL)visible {
     if (self.radiusRow.hidden == !visible) return;
     if (visible) [self syncSliderToField];
+    [self updateWanderNote];
     LSAnimate(^{
         self.radiusRow.hidden = !visible;
         self.radiusRow.alpha = visible ? 1 : 0;
@@ -1049,6 +1089,7 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
     self.draft.showRealLocation = self.realSwitch.on;
     self.draft.showFloatingButton = self.openerSwitch.on;
     self.draft.continueInBackground = self.backgroundSwitch.on;
+    self.draft.units = self.unitsSegment.selectedSegmentIndex;
     if (![LSSessionController.shared saveSettings:self.draft]) {
         LSShowToast(self.view, @"These settings couldn’t be saved. Check the values and try again.", @"exclamationmark.triangle.fill");
         LSHapticWarning();

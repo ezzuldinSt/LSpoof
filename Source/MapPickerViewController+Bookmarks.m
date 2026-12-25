@@ -3,6 +3,7 @@
 #import "LSMapLinks.h"
 #import "LSPlaceSearchController.h"
 #import "LSTrackIO.h"
+#import "LSUnits.h"
 
 // Row identities, so list changes animate as inserts, deletes and moves instead of a reload.
 // "s|" is a saved place, "t|" a saved route, "r|" a recent location, "p|" a placeholder row.
@@ -46,17 +47,6 @@ static NSString *LSSavedAgo(NSDate *date) {
     });
     if (fabs(date.timeIntervalSinceNow) < 60) return @"just now";
     return [formatter localizedStringForDate:date relativeToDate:NSDate.date];
-}
-static NSString *LSSavedDistance(CLLocationDistance meters, BOOL spoken) {
-    static MKDistanceFormatter *brief, *full;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        brief = [[MKDistanceFormatter alloc] init];
-        brief.unitStyle = MKDistanceFormatterUnitStyleAbbreviated;
-        full = [[MKDistanceFormatter alloc] init];
-        full.unitStyle = MKDistanceFormatterUnitStyleFull;
-    });
-    return [spoken ? full : brief stringFromDistance:meters];
 }
 static NSString *LSSavedCapitalized(NSString *text) {
     return text.length ? [[text substringToIndex:1].uppercaseString stringByAppendingString:[text substringFromIndex:1]] : text;
@@ -648,7 +638,7 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
 }
 - (void)applyLarge:(BOOL)large traits:(UITraitCollection *)traits {
     // At accessibility sizes the text gets the full width; the badge is decorative.
-    self.badgeHolder.hidden = large;
+    LSSetHidden(self.badgeHolder, large, NO);
     self.titleRow.axis = large ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
     self.titleRow.alignment = large ? UIStackViewAlignmentLeading : UIStackViewAlignmentCenter;
     self.titleFullWidth.active = large;
@@ -957,7 +947,7 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
         if (![cell isKindOfClass:LSSavedRowCell.class] || ![self savedKeyAtPath:path]) continue;
         NSString *shape = [cell layoutShape];
         BOOL wasApplied = !cell.appliedPill.hidden, wasSaved = !cell.savedPill.hidden;
-        [self configureSavedCell:cell path:path];
+        [UIView performWithoutAnimation:^{ [self configureSavedCell:cell path:path]; }];
         if (!wasApplied) [cell revealPill:cell.appliedPill];
         if (!wasSaved) [cell revealPill:cell.savedPill];
         if (![shape isEqualToString:[cell layoutShape]]) resize = YES;
@@ -1128,6 +1118,11 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
 }
 - (void)toggleSavedEditing {
     [self.savedFilterField resignFirstResponder];
+    if (!self.savedTable.editing) {
+        for (NSIndexPath *path in self.savedTable.indexPathsForVisibleRows) {
+            if (path.section == 0) [self.savedTable cellForRowAtIndexPath:path].showsReorderControl = YES;
+        }
+    }
     [self.savedTable setEditing:!self.savedTable.editing animated:LSMapAnimationsEnabled()];
     LSHapticSelection();
     [self updateEditButton];
@@ -1166,9 +1161,19 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     *color = UIColor.systemGrayColor;
 }
 - (UITableViewCell *)savedCell:(NSIndexPath *)path {
-    LSSavedRowCell *cell = (LSSavedRowCell *)[self.savedTable dequeueReusableCellWithIdentifier:@"LSSavedRow"];
-    if (![cell isKindOfClass:LSSavedRowCell.class]) cell = [[LSSavedRowCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"LSSavedRow"];
-    [self configureSavedCell:cell path:path];
+    // The rows that stand in for an empty list have a line less. Reused for a route, such a cell was
+    // still measured without that line and cut the name off, so the two kinds are kept apart.
+    NSString *key = [self savedKeyAtPath:path];
+    BOOL standIn = !key || [@[LSSavedEmptyKey, LSRecentsEmptyKey, LSSavedNoMatchKey] containsObject:key];
+    NSString *kind = standIn ? @"LSSavedStandIn" : @"LSSavedRow";
+    LSSavedRowCell *cell = (LSSavedRowCell *)[self.savedTable dequeueReusableCellWithIdentifier:kind];
+    if (![cell isKindOfClass:LSSavedRowCell.class]) cell = [[LSSavedRowCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:kind];
+    // The table asks for rows inside its own animations. A pill shown or hidden there could stay
+    // on the wrong row, past its edge, so rows are always filled without animation.
+    [UIView performWithoutAnimation:^{ [self configureSavedCell:cell path:path]; }];
+    // Lines shown or hidden count in the height the table asks for next.
+    [cell setNeedsUpdateConstraints];
+    [cell updateConstraintsIfNeeded];
     return cell;
 }
 - (void)configureSavedCell:(LSSavedRowCell *)cell path:(NSIndexPath *)path {
@@ -1201,10 +1206,10 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
         [cell setTitle:title color:UIColor.secondaryLabelColor match:NSMakeRange(NSNotFound, 0)];
         cell.detailLabel.text = message;
         cell.detailLabel.textColor = search ? LSAccentTextColor() : UIColor.secondaryLabelColor;
-        cell.detailLabel.hidden = NO;
-        cell.coordinateLabel.hidden = YES;
-        cell.appliedPill.hidden = YES;
-        cell.savedPill.hidden = YES;
+        LSSetHidden(cell.detailLabel, NO, NO);
+        LSSetHidden(cell.coordinateLabel, YES, NO);
+        LSSetHidden(cell.appliedPill, YES, NO);
+        LSSetHidden(cell.savedPill, YES, NO);
         cell.accessoryView = nil;
         cell.accessoryType = search ? UITableViewCellAccessoryDisclosureIndicator : UITableViewCellAccessoryNone;
         cell.showsReorderControl = NO;
@@ -1232,8 +1237,8 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     if (active) [spoken addObject:@"Applied now"];
     if (!active && CLLocationCoordinate2DIsValid(self.savedReferenceCoordinate)) {
         CLLocationDistance meters = LSSavedDistanceBetween(self.savedReferenceCoordinate, coordinate);
-        [line addObject:[NSString stringWithFormat:@"%@ away", LSSavedDistance(meters, NO)]];
-        [spoken addObject:[NSString stringWithFormat:@"%@ from the applied location", LSSavedDistance(meters, YES)]];
+        [line addObject:[NSString stringWithFormat:@"%@ away", LSDistanceText(meters, NO)]];
+        [spoken addObject:[NSString stringWithFormat:@"%@ from the applied location", LSDistanceText(meters, YES)]];
     }
     if (date) {
         NSString *ago = LSSavedAgo(date);
@@ -1248,17 +1253,18 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     if (match) [spoken addObject:[NSString stringWithFormat:@"Saved as %@", match.name]];
     cell.detailLabel.text = [line componentsJoinedByString:@" · "];
     cell.detailLabel.textColor = UIColor.secondaryLabelColor;
-    cell.detailLabel.hidden = line.count == 0;
+    LSSetHidden(cell.detailLabel, line.count == 0, NO);
     // Kept at accessibility sizes too, wrapping onto a second line when it must.
     [cell setCoordinates:coordinates match:LSSavedMatchRange(coordinates, filter, NO)];
-    cell.coordinateLabel.hidden = NO;
-    cell.appliedPill.hidden = !active;
-    cell.savedPill.hidden = active || !match;
+    LSSetHidden(cell.coordinateLabel, NO, NO);
+    LSSetHidden(cell.appliedPill, !active, NO);
+    LSSetHidden(cell.savedPill, active || !match, NO);
     cell.moreButton.menu = [self menuForPath:path];
     cell.moreButton.accessibilityLabel = [NSString stringWithFormat:@"Actions for %@", name];
     cell.accessoryView = cell.moreButton;
     cell.accessoryType = UITableViewCellAccessoryNone;
-    cell.showsReorderControl = saved;
+    // Only while reordering: a row that kept it was once left with a handle after a delete.
+    cell.showsReorderControl = saved && self.savedTable.editing;
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     cell.accessibilityLabel = name;
     cell.accessibilityValue = [spoken componentsJoinedByString:@", "];
@@ -1868,7 +1874,7 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
 // "8.5 km · 2 stops · saved 3 days ago"
 - (NSString *)savedRouteSummary:(LSRouteArchive *)route spoken:(BOOL)spoken {
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
-    if (route.distance > 0) [parts addObject:LSSavedDistance(route.distance, spoken)];
+    if (route.distance > 0) [parts addObject:LSDistanceText(route.distance, spoken)];
     NSUInteger stops = route.plannedStopCount;
     if (stops) [parts addObject:stops == 1 ? @"1 stop" : [NSString stringWithFormat:@"%lu stops", (unsigned long)stops]];
     if (route.fromTrack) {
@@ -1889,13 +1895,13 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     return [NSString stringWithFormat:@"%@ %@ %@", route.places.firstObject.name, rtl ? @"←" : @"→", route.places.lastObject.name];
 }
 - (void)configureSavedRouteCell:(LSSavedRowCell *)cell route:(LSRouteArchive *)route key:(NSString *)key {
-    NSString *symbol = route.fromTrack ? @"point.topleft.down.to.point.bottomright.curvepath" : ([route.path isEqualToString:@"driving"] ? @"car.fill" : @"figure.walk");
+    NSString *symbol = route.fromTrack ? @"point.topleft.down.to.point.bottomright.curvepath" : ([route.path isEqualToString:@"driving"] ? @"car.fill" : ([route.path isEqualToString:@"direct"] ? @"scribble" : @"figure.walk"));
     [cell setBadgeSymbol:symbol color:LSRouteColor() muted:NO];
     NSString *filter = [self savedFilterText];
     [cell setTitle:route.name color:UIColor.labelColor match:LSSavedMatchRange(route.name, filter, YES)];
     cell.detailLabel.text = [self savedRouteSummary:route spoken:NO];
     cell.detailLabel.textColor = UIColor.secondaryLabelColor;
-    cell.detailLabel.hidden = NO;
+    LSSetHidden(cell.detailLabel, NO, NO);
     // Where it runs, in place of a place's coordinates.
     BOOL rtl = cell.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
     NSString *ends = [self savedRouteEnds:route rtl:rtl];
@@ -1908,9 +1914,9 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     } else {
         cell.coordinateLabel.attributedText = LSSavedHighlighted(ends, match, font, LSFont(UIFontTextStyleCaption1, UIFontWeightSemibold, 24));
     }
-    cell.coordinateLabel.hidden = NO;
-    cell.appliedPill.hidden = YES;
-    cell.savedPill.hidden = YES;
+    LSSetHidden(cell.coordinateLabel, NO, NO);
+    LSSetHidden(cell.appliedPill, YES, NO);
+    LSSetHidden(cell.savedPill, YES, NO);
     cell.moreButton.menu = [self menuForSavedRoute:route];
     cell.moreButton.accessibilityLabel = [NSString stringWithFormat:@"Actions for %@", route.name];
     cell.accessoryView = cell.moreButton;

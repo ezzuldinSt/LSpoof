@@ -18,8 +18,22 @@ LocationSpoofer_FILES = \
 	Source/RouteSimulator.m \
 	Source/RouteGeometry.c \
 	Source/RouteMotion.c \
+	Source/LSSpeed.c \
+	Source/LSUnits.m \
+	Source/LSRealLocation.m \
+	Source/LSPlaceNames.m \
+	Source/LSRecordLog.c \
+	Source/LSRecorder.m \
+	Source/LSManoeuvre.c \
+	Source/LSStick.c \
+	Source/LSSteering.m \
+	Source/LSStickView.m \
+	Source/LSPlaceVisit.m \
 	Source/LSRoute.m \
 	Source/LSRouteArchive.m \
+	Source/LSRoadMatch.c \
+	Source/LSRoadData.m \
+	Source/LSRoads.m \
 	Source/LSRouteStore.m \
 	Source/LSTrackCodec.c \
 	Source/LSTrackIO.m \
@@ -31,6 +45,10 @@ LocationSpoofer_FILES = \
 	Source/OverlayWindow.m \
 	Source/MapPickerViewController.m \
 	Source/MapPickerViewController+Route.m \
+	Source/MapPickerViewController+Draw.m \
+	Source/MapPickerViewController+Record.m \
+	Source/MapPickerViewController+Roads.m \
+	Source/MapPickerViewController+Places.m \
 	Source/MapPickerViewController+Bookmarks.m \
 	Source/PersistenceManager.m
 

@@ -78,6 +78,12 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
 
 @implementation LSArchivedPlace
 + (instancetype)placeWithName:(NSString *)name latitude:(double)latitude longitude:(double)longitude {
+    return [self placeWithName:name latitude:latitude longitude:longitude wait:NAN];
+}
++ (instancetype)placeWithName:(NSString *)name latitude:(double)latitude longitude:(double)longitude wait:(double)wait {
+    return [self placeWithName:name latitude:latitude longitude:longitude wait:wait visit:nil];
+}
++ (instancetype)placeWithName:(NSString *)name latitude:(double)latitude longitude:(double)longitude wait:(double)wait visit:(LSPlaceVisit *)visit {
     if (!LSArchiveCoordinateUsable(latitude, longitude)) return nil;
     LSArchivedPlace *place = [[self alloc] init];
     NSString *trimmed = [name isKindOfClass:NSString.class] ? [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"";
@@ -85,19 +91,31 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
     place->_name = [(trimmed.length ? trimmed : @"Map point") copy];
     place->_latitude = latitude;
     place->_longitude = longitude;
+    place->_wait = isfinite(wait) && wait >= 0 && wait <= 3600 ? wait : NAN;
+    place->_visit = visit;
     return place;
 }
 - (NSString *)name { return _name; }
 - (double)latitude { return _latitude; }
 - (double)longitude { return _longitude; }
+- (double)wait { return _wait; }
+- (LSPlaceVisit *)visit { return _visit; }
 - (NSDictionary *)dictionaryRepresentation {
-    return @{ @"name": _name, @"lat": @(_latitude), @"lon": @(_longitude) };
+    NSMutableDictionary *dictionary = [NSMutableDictionary dictionary];
+    [dictionary setObject:_name forKey:@"name"];
+    [dictionary setObject:@(_latitude) forKey:@"lat"];
+    [dictionary setObject:@(_longitude) forKey:@"lon"];
+    if (isfinite(_wait)) [dictionary setObject:@(_wait) forKey:@"wait"];
+    if (_visit) [dictionary setObject:[_visit dictionaryRepresentation] forKey:@"visit"];
+    return dictionary;
 }
 + (instancetype)placeFromDictionary:(id)dictionary {
     if (![dictionary isKindOfClass:NSDictionary.class]) return nil;
     id lat = LSArchiveNumber(dictionary, @"lat"), lon = LSArchiveNumber(dictionary, @"lon");
     if (!lat || !lon) return nil;
-    return [self placeWithName:[dictionary objectForKey:@"name"] latitude:[lat doubleValue] longitude:[lon doubleValue]];
+    id wait = LSArchiveNumber(dictionary, @"wait");
+    return [self placeWithName:[dictionary objectForKey:@"name"] latitude:[lat doubleValue] longitude:[lon doubleValue]
+                          wait:wait ? [wait doubleValue] : NAN visit:[LSPlaceVisit visitFromDictionary:[dictionary objectForKey:@"visit"]]];
 }
 @end
 
@@ -105,31 +123,39 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
 
 @implementation LSArchivedLeg
 + (instancetype)legWithPath:(NSString *)path speedKmh:(double)speedKmh end:(double)end expectedTravelTime:(double)eta {
+    return [self legWithPath:path speedKmh:speedKmh end:end expectedTravelTime:eta trafficTime:NAN];
+}
++ (instancetype)legWithPath:(NSString *)path speedKmh:(double)speedKmh end:(double)end expectedTravelTime:(double)eta trafficTime:(double)traffic {
     if (![path isKindOfClass:NSString.class] || ![path length] || [path length] > 32) return nil;
     LSArchivedLeg *leg = [[self alloc] init];
     leg->_path = [path copy];
     leg->_speedKmh = isfinite(speedKmh) && speedKmh >= 1 && speedKmh <= 500 ? speedKmh : NAN;
     leg->_end = isfinite(end) && end >= 0 ? end : NAN;
     leg->_expectedTravelTime = isfinite(eta) && eta > 0 ? eta : 0;
+    leg->_trafficTime = isfinite(traffic) && traffic > 0 ? traffic : NAN;
     return leg;
 }
 - (NSString *)path { return _path; }
 - (double)speedKmh { return _speedKmh; }
 - (double)end { return _end; }
 - (double)expectedTravelTime { return _expectedTravelTime; }
+- (double)trafficTime { return _trafficTime; }
 - (NSDictionary *)dictionaryRepresentation {
     NSMutableDictionary *dictionary = [NSMutableDictionary dictionary];
     [dictionary setObject:_path forKey:@"path"];
     if (isfinite(_speedKmh)) [dictionary setObject:@(_speedKmh) forKey:@"speedKmh"];
     if (isfinite(_end)) [dictionary setObject:@(_end) forKey:@"end"];
     [dictionary setObject:@(_expectedTravelTime) forKey:@"eta"];
+    if (isfinite(_trafficTime)) [dictionary setObject:@(_trafficTime) forKey:@"traffic"];
     return dictionary;
 }
 + (instancetype)legFromDictionary:(id)dictionary {
     if (![dictionary isKindOfClass:NSDictionary.class]) return nil;
     id speed = LSArchiveNumber(dictionary, @"speedKmh"), end = LSArchiveNumber(dictionary, @"end"), eta = LSArchiveNumber(dictionary, @"eta");
+    id traffic = LSArchiveNumber(dictionary, @"traffic");
     return [self legWithPath:[dictionary objectForKey:@"path"] speedKmh:speed ? [speed doubleValue] : NAN
-                         end:end ? [end doubleValue] : NAN expectedTravelTime:eta ? [eta doubleValue] : 0];
+                         end:end ? [end doubleValue] : NAN expectedTravelTime:eta ? [eta doubleValue] : 0
+                 trafficTime:traffic ? [traffic doubleValue] : NAN];
 }
 @end
 
@@ -137,13 +163,16 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
 
 @implementation LSRoutePlayback
 @synthesize speedKmh = _speedKmh, recordedPace = _recordedPace, paceMultiplier = _paceMultiplier, smooth = _smooth,
-    acceleration = _acceleration, stopDwell = _stopDwell;
+    acceleration = _acceleration, stopDwell = _stopDwell, variation = _variation, variationSeed = _variationSeed,
+    followsLimits = _followsLimits, limitFactor = _limitFactor, stopsAtLights = _stopsAtLights, losesSignal = _losesSignal,
+    followsTraffic = _followsTraffic, choosesRoads = _choosesRoads;
 - (instancetype)init {
     self = [super init];
     if (self) {
         _speedKmh = 5;
         _paceMultiplier = 1;
         _acceleration = 1;
+        _limitFactor = 1;
     }
     return self;
 }
@@ -155,16 +184,36 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
     copy.smooth = _smooth;
     copy.acceleration = _acceleration;
     copy.stopDwell = _stopDwell;
+    copy.variation = _variation;
+    copy.variationSeed = _variationSeed;
+    copy.followsLimits = _followsLimits;
+    copy.limitFactor = _limitFactor;
+    copy.stopsAtLights = _stopsAtLights;
+    copy.losesSignal = _losesSignal;
+    copy.followsTraffic = _followsTraffic;
+    copy.choosesRoads = _choosesRoads;
     return copy;
 }
 - (BOOL)isValid {
     return isfinite(_speedKmh) && _speedKmh >= 1 && _speedKmh <= 500 &&
         isfinite(_paceMultiplier) && _paceMultiplier >= 0.1 && _paceMultiplier <= 20 &&
-        _acceleration >= 0 && _acceleration <= 2 && isfinite(_stopDwell) && _stopDwell >= 0 && _stopDwell <= 3600;
+        _acceleration >= 0 && _acceleration <= 2 && isfinite(_stopDwell) && _stopDwell >= 0 && _stopDwell <= 3600 &&
+        _variation >= 0 && _variation <= 5 && isfinite(_limitFactor) && _limitFactor >= 0.5 && _limitFactor <= 1.5;
 }
 - (NSDictionary *)dictionaryRepresentation {
-    return @{ @"speedKmh": @(_speedKmh), @"recordedPace": @(_recordedPace), @"paceMultiplier": @(_paceMultiplier),
-              @"smooth": @(_smooth), @"acceleration": @(_acceleration), @"stopDwell": @(_stopDwell) };
+    NSMutableDictionary *dictionary = [@{ @"speedKmh": @(_speedKmh), @"recordedPace": @(_recordedPace), @"paceMultiplier": @(_paceMultiplier),
+                                          @"smooth": @(_smooth), @"acceleration": @(_acceleration), @"stopDwell": @(_stopDwell) } mutableCopy];
+    if (_variation) [dictionary setObject:@(_variation) forKey:@"variation"];
+    // Which lights are red depends on it as well, and how long a drive-thru takes.
+    if (_variationSeed) [dictionary setObject:@(_variationSeed) forKey:@"seed"];
+    if (_choosesRoads || _followsLimits || _stopsAtLights || _losesSignal || _followsTraffic) {
+        [dictionary setObject:[NSNumber numberWithBool:_followsLimits] forKey:@"limits"];
+        [dictionary setObject:[NSNumber numberWithBool:_stopsAtLights] forKey:@"lights"];
+        [dictionary setObject:[NSNumber numberWithBool:_losesSignal] forKey:@"tunnels"];
+        [dictionary setObject:[NSNumber numberWithBool:_followsTraffic] forKey:@"traffic"];
+        if (fabs(_limitFactor - 1) > 1e-6) [dictionary setObject:@(_limitFactor) forKey:@"limitFactor"];
+    }
+    return dictionary;
 }
 + (instancetype)playbackFromDictionary:(id)dictionary {
     if (![dictionary isKindOfClass:NSDictionary.class]) return nil;
@@ -183,6 +232,26 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
         playback.acceleration = (NSInteger)level;
     }
     if ((value = LSArchiveNumber(dictionary, @"stopDwell"))) playback.stopDwell = [value doubleValue];
+    // Added after version 1 was out. A value this version can't use costs only the drift.
+    if ((value = LSArchiveNumber(dictionary, @"variation"))) {
+        double level = [value doubleValue];
+        if (level >= 0 && level <= 5) playback.variation = (NSInteger)level;
+    }
+    if ((value = LSArchiveNumber(dictionary, @"seed"))) {
+        double seed = [value doubleValue];
+        if (seed >= 0 && seed <= 4294967295.0) playback.variationSeed = (NSUInteger)seed;
+    }
+    if ((value = LSArchiveNumber(dictionary, @"limits"))) {
+        playback.followsLimits = [value boolValue];
+        playback.choosesRoads = YES;
+    }
+    if ((value = LSArchiveNumber(dictionary, @"limitFactor"))) {
+        double factor = [value doubleValue];
+        if (factor >= 0.5 && factor <= 1.5) playback.limitFactor = factor;
+    }
+    if ((value = LSArchiveNumber(dictionary, @"lights"))) playback.stopsAtLights = [value boolValue];
+    if ((value = LSArchiveNumber(dictionary, @"tunnels"))) playback.losesSignal = [value boolValue];
+    if ((value = LSArchiveNumber(dictionary, @"traffic"))) playback.followsTraffic = [value boolValue];
     return playback.isValid ? playback : nil;
 }
 @end
@@ -192,7 +261,7 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
 @implementation LSRouteArchive
 @synthesize identifier = _identifier, name = _name, createdAt = _createdAt, places = _places, path = _path, fromTrack = _fromTrack,
     coordinates = _coordinates, times = _times, stops = _stops, expectedTravelTime = _expectedTravelTime,
-    recordedStartDate = _recordedStartDate, playback = _playback, legs = _legs;
+    recordedStartDate = _recordedStartDate, playback = _playback, legs = _legs, road = _road, manoeuvres = _manoeuvres, trafficDate = _trafficDate;
 
 - (instancetype)init {
     self = [super init];
@@ -224,6 +293,9 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
     copy.recordedStartDate = _recordedStartDate;
     copy.playback = _playback;
     copy.legs = _legs;
+    copy.road = _road;
+    copy.manoeuvres = _manoeuvres;
+    copy.trafficDate = _trafficDate;
     copy->_cachedDistance = _cachedDistance;
     return copy;
 }
@@ -282,6 +354,9 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
         [geometry setObject:_stops ?: @[] forKey:@"stops"];
         [geometry setObject:@(isfinite(_expectedTravelTime) ? _expectedTravelTime : 0) forKey:@"eta"];
         if (_recordedStartDate) [geometry setObject:@(_recordedStartDate.timeIntervalSince1970) forKey:@"start"];
+        if (_road) [geometry setObject:_road forKey:@"road"];
+        if (_manoeuvres.count) [geometry setObject:_manoeuvres forKey:@"manoeuvres"];
+        if (_trafficDate) [geometry setObject:@(_trafficDate.timeIntervalSince1970) forKey:@"trafficAt"];
         [dictionary setObject:geometry forKey:@"geometry"];
     }
     if (_playback.isValid) [dictionary setObject:[_playback dictionaryRepresentation] forKey:@"playback"];
@@ -330,6 +405,13 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
     self.expectedTravelTime = eta && [eta doubleValue] >= 0 ? [eta doubleValue] : 0;
     id start = LSArchiveNumber(geometry, @"start");
     if (start && self.times) self.recordedStartDate = [NSDate dateWithTimeIntervalSince1970:[start doubleValue]];
+    id road = [geometry objectForKey:@"road"], traffic = LSArchiveNumber(geometry, @"trafficAt");
+    // Its entries are checked where they are used (LSRoadData).
+    if ([road isKindOfClass:NSDictionary.class]) self.road = road;
+    // Read here, so a damaged list never reaches a file again.
+    NSData *manoeuvres = LSManoeuvresFromList([geometry objectForKey:@"manoeuvres"], self.distance);
+    if (manoeuvres) self.manoeuvres = LSManoeuvreList(manoeuvres);
+    if (traffic) self.trafficDate = [NSDate dateWithTimeIntervalSince1970:[traffic doubleValue]];
     return YES;
 }
 
@@ -372,6 +454,9 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
         archive.times = nil;
         archive.stops = @[];
         archive.recordedStartDate = nil;
+        archive.road = nil;
+        archive.manoeuvres = nil;
+        archive.trafficDate = nil;
         if (archive.fromTrack) { if (error) *error = @"The recorded track in the route is damaged."; return nil; }
     }
     if (archive.fromTrack && archive.pointCount < 2) { if (error) *error = @"The recorded track in the route is missing."; return nil; }
@@ -383,7 +468,7 @@ static double LSArchiveHaversine(double lat1, double lon1, double lat2, double l
     for (id entry in [legEntries isKindOfClass:NSArray.class] ? legEntries : @[]) {
         LSArchivedLeg *leg = [LSArchivedLeg legFromDictionary:entry];
         if (!leg) { [legs removeAllObjects]; break; }
-        if (archive.pointCount < 2) leg = [LSArchivedLeg legWithPath:leg.path speedKmh:leg.speedKmh end:NAN expectedTravelTime:leg.expectedTravelTime];
+        if (archive.pointCount < 2) leg = [LSArchivedLeg legWithPath:leg.path speedKmh:leg.speedKmh end:NAN expectedTravelTime:leg.expectedTravelTime trafficTime:leg.trafficTime];
         [legs addObject:leg];
     }
     archive.legs = legs.count + 1 == places.count ? legs : @[];

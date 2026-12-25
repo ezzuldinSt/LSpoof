@@ -4,6 +4,7 @@
 #import "LSUI.h"
 #import "LSRoute.h"
 #import "LSRouteStore.h"
+#import "LSPlaceVisit.h"
 #import <MapKit/MapKit.h>
 NS_ASSUME_NONNULL_BEGIN
 
@@ -15,6 +16,8 @@ typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpo
 @interface LSStopAnnotation : MKPointAnnotation @end
 @interface LSMovingAnnotation : MKPointAnnotation @end
 @interface LSRealAnnotation : MKPointAnnotation @end
+// A place's name, or its coordinates while it has none.
+FOUNDATION_EXPORT NSString *LSPlaceText(id<MKAnnotation> place);
 
 @interface MapPickerViewController () <UITableViewDataSource, UITableViewDelegate, UIDocumentPickerDelegate>
 @property (nonatomic) LSPickerTab tab;
@@ -51,7 +54,7 @@ typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpo
 @property (nonatomic) CLLocationCoordinate2D selectedCoordinate;
 @property (nonatomic) BOOL hasSelection;
 @property (nonatomic, copy) NSString *selectedName;
-@property (nonatomic, strong) MKPointAnnotation *pin;
+@property (nonatomic, strong, nullable) MKPointAnnotation *pin;
 @property (nonatomic, strong, nullable) MKCircle *radiusCircle;
 @property (nonatomic, strong, nullable) LSMovingAnnotation *appliedPin;
 @property (nonatomic, strong, nullable) LSRealAnnotation *realPin;
@@ -73,6 +76,9 @@ typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpo
 @property (nonatomic, strong) UIButton *speedButton;
 @property (nonatomic, strong) NSArray<UIButton *> *speedChips;
 @property (nonatomic, strong) UIStackView *speedRow;
+@property (nonatomic, strong) UIButton *drawPathButton;
+// The drift pattern the next run of the draft plays with, so its trip time is the one shown.
+@property (nonatomic) NSUInteger draftVariationSeed;
 @property (nonatomic, strong) UILabel *progressPercentLabel;
 @property (nonatomic, strong) UIView *progressPanel;
 @property (nonatomic, strong) UIButton *buildRouteButton;
@@ -97,6 +103,9 @@ typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpo
 @property (nonatomic) BOOL draftRecordedPace;
 @property (nonatomic) double draftPaceMultiplier;
 @property (nonatomic) BOOL routeDraftChanged;
+// The planner is folded over the route that plays or has just arrived: the map only shows it, until
+// Edit route opens the planner again.
+@property (nonatomic) BOOL routeFolded;
 @property (nonatomic, strong) UIButton *recordedChip;
 @property (nonatomic, strong) UIButton *motionButton;
 @property (nonatomic, strong) UIButton *waitButton;
@@ -118,6 +127,8 @@ typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpo
 - (void)updateWorkspace;
 - (void)updateFooter;
 - (void)refreshSession;
+// After folding or unfolding the planner: the hint on the map and what can be dragged there.
+- (void)routeFoldChanged;
 - (void)setSelection:(CLLocationCoordinate2D)coordinate name:(NSString *)name;
 - (void)renderSelectedLocation;
 - (void)openPlaceChooser:(NSString *)title coordinate:(CLLocationCoordinate2D)coordinate completion:(void (^)(CLLocationCoordinate2D, NSString *))completion;
@@ -149,11 +160,17 @@ typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpo
 - (void)updatePlayback;
 - (void)importMapLinkText:(NSString *)text;
 - (void)endpointChanged;
+- (void)updateEndpointHint;
 - (void)moveStop:(LSStopAnnotation *)stop to:(CLLocationCoordinate2D)coordinate name:(NSString *)name;
 - (UIMenu *)importMenu;
 - (void)openTrackFile;
 - (void)importTrackAtURL:(NSURL *)url;
 - (nullable LSPlaybackOptions *)draftOptions;
+// The planner's own copy of a route it had when a question was asked: a lookup may have added what
+// is known about its roads since. The route itself when the planner has another one now.
+- (LSRoute *)currentVersionOfRoute:(LSRoute *)route;
+// A playback setting changed: the playing draft takes it, with a message, and the panel shows it.
+- (void)optionsChanged:(nullable NSString *)message;
 // Saved routes and resume (#20).
 - (void)saveCurrentRoute;
 // Fills the planner with a saved route as a draft; start also starts it (asking first when
@@ -164,7 +181,40 @@ typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpo
 // The name prompt Save route and Rename share; save gets a valid name and says if it was kept.
 - (void)promptRouteName:(NSString *)name title:(NSString *)title button:(NSString *)button save:(BOOL (^)(NSString *name))save;
 - (void)nameNewRoute:(LSRoute *)route;
+// The points drawn between two places of the draft (#34). The leg between them becomes a direct
+// one; the route is built again by rebuildAfterDrawing.
+// NO when that changes nothing.
+- (BOOL)storeDrawnPoints:(NSData *)points from:(MKPointAnnotation *)from to:(MKPointAnnotation *)to;
+- (void)rebuildAfterDrawing;
+- (void)setRouteLineDimmed:(BOOL)dimmed;
 @end
+
+// Drawing a leg on the map, tap by tap, for paths no street follows: inside a building, across a
+// field (#34; MapPickerViewController+Draw.m). The points belong to the leg, they are not stops.
+@interface MapPickerViewController (LSRouteDraw)
+@property (nonatomic, readonly) BOOL isDrawingPath;
+- (void)beginDrawingFrom:(MKPointAnnotation *)from to:(MKPointAnnotation *)to points:(nullable NSData *)points title:(NSString *)title;
+- (void)addDrawnPoint:(CLLocationCoordinate2D)coordinate;
+// Ends drawing and keeps the points, without building the route. NO when nothing changed.
+- (BOOL)keepDrawing;
+// Ends drawing, keeps the points and builds the route.
+- (void)finishDrawing;
+// Puts the line being drawn on a new map view.
+- (void)refreshDrawing;
+- (nullable MKOverlayRenderer *)drawRendererForOverlay:(id<MKOverlay>)overlay;
+@end
+
+// Recording where the phone really goes (#34; MapPickerViewController+Record.m).
+@interface MapPickerViewController (LSRecordUI)
+- (UIView *)buildRecordCard;
+- (void)updateRecordCard;
+- (void)recordTapped;
+// After Stop: a name, then Saved routes and, if wanted, a GPX, TCX or FIT file.
+- (void)finishRecording;
+@end
+// Writes LSTrackPoint values as a "GPX", "TCX" or "FIT" file in the temporary folder. Not on the
+// main thread for long tracks. nil when it could not be written.
+FOUNDATION_EXPORT NSURL * _Nullable LSWriteTrackFile(NSData *trackPoints, NSString *name, NSString * _Nullable activity, NSString *format);
 
 @interface MapPickerViewController (LSBookmarksUI)
 - (void)buildSavedUI;
@@ -197,6 +247,8 @@ typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpo
 // keeps the segmented control in sync, rebuilds the workspace and moves VoiceOver focus to it.
 // Call it instead of setting `tab` directly; set the selection after it returns.
 - (void)showTab:(LSPickerTab)tab animated:(BOOL)animated;
+// Shows or hides the hint pill over the map for the tab and what taps do there.
+- (void)updateMapHint;
 // The floating footer glass, for LSShowToastAbove / LSShowActionToast so a toast sits just
 // above it; nil while the footer is hidden (the toast then sits above the safe area).
 - (nullable UIView *)toastAnchorView;
@@ -262,6 +314,83 @@ typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpo
 @property (nonatomic) NSUInteger milestoneStops;
 @property (nonatomic) BOOL milestoneHalfway;
 @property (nonatomic) BOOL milestoneArrived;
+@end
+@interface MapPickerViewController () // Drawing a leg (#34; MapPickerViewController+Draw.m)
+@property (nonatomic, strong, nullable) NSMutableData *drawPoints;   // nil unless drawing.
+@property (nonatomic, strong, nullable) MKPointAnnotation *drawFrom;
+@property (nonatomic, strong, nullable) MKPointAnnotation *drawTo;
+@property (nonatomic, strong, nullable) id<MKOverlay> drawOverlay;
+@property (nonatomic, strong, nullable) UIView *drawBar;
+@property (nonatomic, strong, nullable) UILabel *drawLabel;
+@property (nonatomic, strong, nullable) UIButton *drawUndoButton;
+@end
+// How a drive treats the road it is on (#34; MapPickerViewController+Roads.m).
+@interface MapPickerViewController (LSRoadsUI)
+- (UIView *)buildRoadsRow;
+- (void)updateRoadsRow;
+// Asks for what the draft's switches need and its route lacks.
+- (void)refreshRoads;
+- (void)roadsChanged:(NSNotification *)note;
+// Asks whether OpenStreetMap's servers may be used, with what is sent there, unless that is settled.
+- (void)askForRoadLookup:(dispatch_block_t)allowed;
+// Takes back every yes to OpenStreetMap's servers.
+- (void)forbidRoadLookup;
+- (UIAction *)mapErrorItem; // Goes wherever OpenStreetMap's data is shown.
+// The draft has a part on the driving path, whose roads can be known.
+- (BOOL)draftDrives;
+// A leg at this speed on this path is driven at the limits.
+- (BOOL)followsLimitsOnPath:(MKDirectionsTransportType)path speed:(double)kmh;
+- (double)limitFactor;
+// "the speed limits", "10 % over the limits".
+- (NSString *)limitsPhrase;
+// "stops at lights", "in current traffic" and so on, for the route summary.
+- (NSArray<NSString *> *)roadSummaryOfRoute:(LSRoute *)route options:(LSPlaybackOptions *)options;
+@end
+
+@interface MapPickerViewController () // Roads
+@property (nonatomic, strong) UIButton *roadsButton;
+// How far over or under the limits this route goes, when Slower, Faster or a saved route set it
+// for this one only; 0 for the setting in the menu.
+@property (nonatomic) double draftLimitFactor;
+@property (nonatomic, strong) UILabel *roadsLabel;
+@property (nonatomic, strong) UIView *roadsWrap;
+@end
+// Garages, drive-thrus and gates: what kind of place a stop or To is (#34;
+// MapPickerViewController+Places.m).
+@interface MapPickerViewController (LSPlacesUI)
+- (void)buildVisitButtons;
+- (void)updateVisitButtons;
+// The submenu "Type of place" for a stop's menu, built when it opens.
+- (UIMenu *)visitMenuForPlace:(MKPointAnnotation *)place;
+// "garage, floor 5"; nil for an ordinary place.
+- (nullable NSString *)visitCaptionOfPlace:(MKPointAnnotation *)place;
+// What the route does at such places, for its summary.
+- (NSArray<NSString *> *)visitSummaryOfRoute:(LSRoute *)route;
+// Asks for the building's shape when the place needs it and the user allowed it.
+- (void)lookUpVisitOfPlace:(nullable MKPointAnnotation *)place;
+@end
+@interface MapPickerViewController (LSPlacesStorage) // In MapPickerViewController+Route.m, where the places keep their settings.
+- (nullable LSPlaceVisit *)visitOfPlace:(nullable MKPointAnnotation *)place;
+- (void)storeVisit:(nullable LSPlaceVisit *)visit ofPlace:(MKPointAnnotation *)place;
+- (double)waitOfPlace:(nullable MKPointAnnotation *)place;
+- (void)rebuildAfterVisitChange;
+- (BOOL)isPlayingDraft;
+@end
+@interface MapPickerViewController () // Type of place
+@property (nonatomic, strong) UIButton *fromVisitButton;
+@property (nonatomic, strong) UIButton *toVisitButton;
+// The place whose building is being looked up.
+@property (nonatomic, weak, nullable) MKPointAnnotation *visitLookup;
+@end
+@interface MapPickerViewController () // Recorder (#34; MapPickerViewController+Record.m)
+@property (nonatomic, strong) UIButton *recordButton;
+@property (nonatomic, strong) UIView *recordCard;
+@property (nonatomic, strong) LSStatusChip *recordChip;
+@property (nonatomic, strong) UILabel *recordTime;
+@property (nonatomic, strong) UILabel *recordDetail;
+@property (nonatomic, strong) UILabel *recordNote;
+@property (nonatomic, strong) UIButton *recordPrimary;
+@property (nonatomic, strong) UIButton *recordSecondary;
 @end
 @interface MapPickerViewController (LSRouteMapStyle)
 // Called by the map delegate in MapPickerViewController.m. Return nil to use the default renderer.

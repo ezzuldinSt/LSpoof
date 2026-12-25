@@ -22,6 +22,11 @@ FOUNDATION_EXPORT NSNotificationName const LSSessionDidChangeNotification;
 @property (nonatomic, readonly) uint64_t generation;
 @property (nonatomic, readonly) BOOL fluctuationEnabled;
 @property (nonatomic, readonly) double fluctuationRadius;
+// In a tunnel (#34): the location is the last one from before it, with the time it had then, and
+// no updates are due until the exit.
+@property (nonatomic, readonly) BOOL signalLost;
+// Moving by hand (#34), with the joystick or a game controller, and not along a route.
+@property (nonatomic, readonly) BOOL steered;
 @end
 
 // A route that stopped part-way, because the app quit or after Stop and hold, and can go on
@@ -49,11 +54,11 @@ FOUNDATION_EXPORT NSNotificationName const LSSessionDidChangeNotification;
 - (BOOL)startRoute:(LSRoute *)route options:(LSPlaybackOptions *)options;
 // Applies to the playing route right away: speed, motion style, waits.
 - (BOOL)updatePlaybackOptions:(LSPlaybackOptions *)options;
-// The playing route again with other leg settings on the same path (LSRoute routeWithLegSpeeds:);
-// playback carries on from where it is.
+// The retained route again with other leg settings, or more known about its roads, on the same
+// path (LSRoute routeWithLegSpeeds:, routeWithRoad:). When it plays it carries on from where it is.
 - (BOOL)updatePlayingRoute:(LSRoute *)route;
-// One step faster (direction > 0) or slower; recorded pace steps its multiplier, and a leg
-// with its own speed steps that speed.
+// One step faster (direction > 0) or slower; recorded pace steps its multiplier, a leg at the
+// speed of the road how far over or under it to go, and a leg with its own speed that speed.
 - (BOOL)nudgeSpeed:(NSInteger)direction;
 - (BOOL)saveSettings:(LSSettings *)settings;
 // Reads the route the previous launch was playing, once, after launch. The held location
@@ -66,6 +71,16 @@ FOUNDATION_EXPORT NSNotificationName const LSSessionDidChangeNotification;
 - (void)resume;
 - (void)stopAndHold;
 - (void)disable;
+
+// Moving the location by hand (#34). It begins where the location is held; a playing route stops
+// there first, as with Stop and hold, and can be resumed. NO when nothing is applied. Ends by
+// itself when a route starts, another place is applied or spoofing is turned off. See LSSteering,
+// which drives this.
+@property (nonatomic, readonly) BOOL isSteering;
+- (BOOL)beginSteering;
+// speed in m/s; 0 holds the location there.
+- (void)steerTo:(CLLocationCoordinate2D)coordinate heading:(CLLocationDirection)heading speed:(double)speed;
+- (void)endSteering;
 @end
 
 NS_ASSUME_NONNULL_END

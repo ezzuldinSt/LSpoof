@@ -1,5 +1,6 @@
 #import "LSUI.h"
 #import "SessionController.h"
+#import "LSUnits.h"
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <os/lock.h>
@@ -376,7 +377,7 @@ UIButton *LSIconButton(NSString *symbol, NSString *accessibilityLabel) {
     return button;
 }
 
-static char ls_chipSelectedKey, ls_chipCheckKey, ls_chipOriginalImageKey, ls_chipIconColorKey, ls_chipShownIconKey, ls_chipLinesKey;
+static char ls_chipSelectedKey, ls_chipCheckKey, ls_chipOriginalImageKey, ls_chipIconColorKey, ls_chipLinesKey;
 void LSSetChipIconColor(UIButton *chip, UIColor *color) {
     objc_setAssociatedObject(chip, &ls_chipIconColorKey, color, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [chip setNeedsUpdateConfiguration];
@@ -394,6 +395,12 @@ static void LSStyleChipBackground(UIButtonConfiguration *config, BOOL selected) 
         background.strokeOutset = 0;
     }
     config.background = background;
+}
+static void LSStyleChipIcon(UIButton *chip, UIButtonConfiguration *config) {
+    BOOL selected = [objc_getAssociatedObject(chip, &ls_chipSelectedKey) boolValue];
+    UIColor *idle = objc_getAssociatedObject(chip, &ls_chipIconColorKey) ?: LSAccentTextColor();
+    UIColor *icon = !chip.enabled ? nil : (selected ? UIColor.whiteColor : idle);
+    config.imageColorTransformer = icon ? ^UIColor *(__unused UIColor *color) { return icon; } : nil;
 }
 UIButton *LSChipButton(NSString *title, NSString *symbol) {
     UIButtonConfiguration *config = UIButtonConfiguration.grayButtonConfiguration;
@@ -424,17 +431,7 @@ UIButton *LSChipButton(NSString *title, NSString *symbol) {
         NSInteger lines = [objc_getAssociatedObject(chip, &ls_chipLinesKey) integerValue];
         BOOL wraps = lines == 2 || (lines == 0 && UIContentSizeCategoryIsAccessibilityCategory(chip.traitCollection.preferredContentSizeCategory));
         updated.titleLineBreakMode = wraps ? NSLineBreakByWordWrapping : NSLineBreakByTruncatingTail;
-        // A transformer the caller installed wins. Ours returns the exact colour object it last
-        // installed, which a caller's transformer cannot.
-        UIConfigurationColorTransformer current = updated.imageColorTransformer;
-        UIColor *shown = objc_getAssociatedObject(chip, &ls_chipShownIconKey);
-        if (!current || (shown && current(UIColor.clearColor) == shown)) {
-            BOOL selected = [objc_getAssociatedObject(chip, &ls_chipSelectedKey) boolValue];
-            UIColor *idle = objc_getAssociatedObject(chip, &ls_chipIconColorKey) ?: LSAccentTextColor();
-            UIColor *icon = !chip.enabled ? nil : (selected ? UIColor.whiteColor : idle);
-            updated.imageColorTransformer = icon ? ^UIColor *(__unused UIColor *color) { return icon; } : nil;
-            objc_setAssociatedObject(chip, &ls_chipShownIconKey, icon, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
+        LSStyleChipIcon(chip, updated);
         chip.configuration = updated;
     };
     button.translatesAutoresizingMaskIntoConstraints = NO;
@@ -479,6 +476,8 @@ void LSSetChipSelected(UIButton *chip, BOOL selected) {
         objc_setAssociatedObject(chip, &ls_chipCheckKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     LSStyleChipBackground(config, selected);
+    // Here too: the cross-dissolve could end with the icon still white, unseen on a light chip.
+    LSStyleChipIcon(chip, config);
     if (changed && chip.window) {
         // Cross-dissolve is not motion, so it also runs with Reduce Motion.
         [UIView transitionWithView:chip duration:0.2 options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction animations:^{
@@ -920,7 +919,16 @@ const CGFloat LSRadiusS = 12, LSRadiusM = 24, LSRadiusL = 32;
 BOOL LSReduceTransparency(void) { return UIAccessibilityIsReduceTransparencyEnabled(); }
 BOOL LSIncreaseContrast(void) { return UIAccessibilityDarkerSystemColorsEnabled(); }
 BOOL LSDifferentiateWithoutColor(void) { return UIAccessibilityShouldDifferentiateWithoutColor(); }
-BOOL LSLiquidGlassAvailable(void) { return NSClassFromString(@"UIGlassEffect") != Nil; }
+BOOL LSLiquidGlassAvailable(void) {
+    static BOOL available;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // In an app that opted out of the new design, as Google Maps does, iOS paints the glass solid black.
+        id optedOut = [NSBundle.mainBundle objectForInfoDictionaryKey:@"UIDesignRequiresCompatibility"];
+        available = NSClassFromString(@"UIGlassEffect") != Nil && !([optedOut respondsToSelector:@selector(boolValue)] && [optedOut boolValue]);
+    });
+    return available;
+}
 
 // The regular material keeps text on floating panels legible over busy map imagery.
 static UIBlurEffectStyle LSFallbackMaterial(BOOL highContrast) {
@@ -966,10 +974,91 @@ static UIBlurEffectStyle LSFallbackMaterial(BOOL highContrast) {
 }
 @end
 
+// Newer than the SDK this builds with, so the classes are looked up at run time.
+@protocol LSCornerClasses <NSObject>
++ (id)fixedRadius:(CGFloat)radius;
++ (id)configurationWithUniformRadius:(id)radius;
+- (void)setCornerConfiguration:(id)configuration;
+@end
+void LSSetCornerRadius(UIView *view, CGFloat radius) {
+    view.layer.cornerRadius = radius;
+    Class<LSCornerClasses> corner = NSClassFromString(@"UICornerRadius"), shape = NSClassFromString(@"UICornerConfiguration");
+    if (![(id)corner respondsToSelector:@selector(fixedRadius:)] || ![(id)shape respondsToSelector:@selector(configurationWithUniformRadius:)]
+        || ![view respondsToSelector:@selector(setCornerConfiguration:)]) return;
+    [(id<LSCornerClasses>)view setCornerConfiguration:[shape configurationWithUniformRadius:[corner fixedRadius:radius]]];
+}
+
+@interface LSMenuCatcher ()
+@property (nonatomic, weak) UIContextMenuInteraction *lsInteraction;
+@property (nonatomic, copy, nullable) dispatch_block_t lsLifted;
+@end
+@implementation LSMenuCatcher
++ (void)window:(UIWindow *)window handledEvent:(UIEvent *)event {
+    if (event.type != UIEventTypeTouches) return;
+    LSMenuCatcher *catcher = (LSMenuCatcher *)window.rootViewController.view.subviews.lastObject;
+    if (![catcher isKindOfClass:LSMenuCatcher.class] || !catcher.lsLifted) return;
+    for (UITouch *touch in [event touchesForWindow:window]) if (touch.phase != UITouchPhaseEnded && touch.phase != UITouchPhaseCancelled) return;
+    dispatch_block_t lifted = catcher.lsLifted;
+    catcher.lsLifted = nil;
+    lifted();
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)touches; (void)event;
+    [self.lsInteraction dismissMenu];
+    // Whatever became of the menu, the app is never blocked for more than one touch.
+    [self removeFromSuperview];
+}
+@end
+
+@interface LSMenuButton ()
+@property (nonatomic, strong, nullable) LSMenuCatcher *lsCatcher;
+@property (nonatomic, weak, nullable) UIWindow *lsRaised;
+@property (nonatomic) UIWindowLevel lsLevel;
+@property (nonatomic) NSUInteger lsMenuCount;
+@end
+@implementation LSMenuButton
+- (void)contextMenuInteraction:(UIContextMenuInteraction *)interaction willDisplayMenuForConfiguration:(UIContextMenuConfiguration *)configuration animator:(id<UIContextMenuInteractionAnimating>)animator {
+    [super contextMenuInteraction:interaction willDisplayMenuForConfiguration:configuration animator:animator];
+    UIView *root = self.window.rootViewController.view;
+    if (!root) return;
+    [self.lsCatcher removeFromSuperview];
+    LSMenuCatcher *catcher = [[LSMenuCatcher alloc] initWithFrame:root.bounds];
+    catcher.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    catcher.lsInteraction = interaction;
+    [root addSubview:catcher];
+    self.lsCatcher = catcher;
+    self.lsMenuCount++;
+    // Not under the finger that opened the menu: iOS would take the item below it as chosen.
+    __weak typeof(self) weakSelf = self;
+    catcher.lsLifted = ^{ [weakSelf lsRaiseWindow]; };
+}
+- (void)lsRaiseWindow {
+    UIWindow *window = self.window;
+    // Opened again while it was still closing, it is in front already.
+    if (!window || self.lsRaised == window) return;
+    self.lsRaised = window;
+    self.lsLevel = window.windowLevel;
+    window.windowLevel = MAX(window.windowLevel, UIWindowLevelStatusBar - 1);
+}
+- (void)lsLowerWindow {
+    self.lsRaised.windowLevel = self.lsLevel;
+    self.lsRaised = nil;
+}
+- (void)contextMenuInteraction:(UIContextMenuInteraction *)interaction willEndForConfiguration:(UIContextMenuConfiguration *)configuration animator:(id<UIContextMenuInteractionAnimating>)animator {
+    [super contextMenuInteraction:interaction willEndForConfiguration:configuration animator:animator];
+    [self.lsCatcher removeFromSuperview];
+    self.lsCatcher = nil;
+    if (!animator) { [self lsLowerWindow]; return; }
+    NSUInteger count = self.lsMenuCount;
+    // Not before the menu is gone, or it would drop behind another window on its way.
+    [animator addCompletion:^{ if (self.lsMenuCount == count) [self lsLowerWindow]; }];
+}
+@end
+
 UIVisualEffectView *LSGlassView(CGFloat cornerRadius, BOOL interactive) {
     UIVisualEffect *effect = nil;
     // UIGlassEffect is newer than the SDK this builds with, so it is looked up at run time.
-    Class glass = NSClassFromString(@"UIGlassEffect");
+    Class glass = LSLiquidGlassAvailable() ? NSClassFromString(@"UIGlassEffect") : Nil;
     if (glass && [glass isSubclassOfClass:UIVisualEffect.class]) {
         effect = [[glass alloc] init];
         if (interactive) {
@@ -980,7 +1069,7 @@ UIVisualEffectView *LSGlassView(CGFloat cornerRadius, BOOL interactive) {
     if (!effect) effect = [UIBlurEffect effectWithStyle:LSFallbackMaterial(LSIncreaseContrast())];
     LSGlassEffectView *view = [[LSGlassEffectView alloc] initWithEffect:effect];
     view.translatesAutoresizingMaskIntoConstraints = NO;
-    view.layer.cornerRadius = cornerRadius;
+    LSSetCornerRadius(view, cornerRadius);
     view.layer.cornerCurve = kCACornerCurveContinuous;
     view.clipsToBounds = YES;
     view.lsDrawsEdge = !systemGlass;
@@ -1001,7 +1090,7 @@ UIVisualEffectView *LSGlassView(CGFloat cornerRadius, BOOL interactive) {
     CGFloat half = MIN(self.bounds.size.width, self.bounds.size.height) / 2;
     CGFloat radius = self.lsCapsule ? half : MIN(self.lsCornerRadius, half);
     UIView *glass = self.lsGlass;
-    if (self.lsCapsule && fabs(glass.layer.cornerRadius - radius) > 0.25) glass.layer.cornerRadius = radius;
+    if (self.lsCapsule && fabs(glass.layer.cornerRadius - radius) > 0.25) LSSetCornerRadius(glass, radius);
     self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:radius].CGPath;
 }
 @end
@@ -1186,7 +1275,7 @@ static void LSHideToast(LSToastView *toast, BOOL quick);
     [super layoutSubviews];
     CGSize size = self.bounds.size;
     CGFloat radius = MIN(size.height / 2, 26);
-    self.lsGlass.layer.cornerRadius = radius;
+    if (fabs(self.lsGlass.layer.cornerRadius - radius) > 0.25) LSSetCornerRadius(self.lsGlass, radius);
     self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:radius].CGPath;
     CAShapeLayer *countdown = self.lsCountdown;
     if (countdown) {
@@ -1315,6 +1404,12 @@ static void LSPresentToast(UIView *host, BOOL bottom, UIView *aboveView, NSStrin
         [toast.widthAnchor constraintLessThanOrEqualToAnchor:host.widthAnchor constant:-32],
         [toast.widthAnchor constraintLessThanOrEqualToConstant:560]
     ]];
+    // As wide as the text on one line, as far as there is room. A stack view keeps a text beside
+    // a button to half its width (UISV-text-width-disambiguation, priority 950), which squeezed
+    // the message into a column no wider than the button; this has to outrank that.
+    NSLayoutConstraint *oneLine = [label.widthAnchor constraintEqualToConstant:ceil([label sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)].width)];
+    oneLine.priority = 960;
+    [constraints addObject:oneLine];
     if (above) [constraints addObject:[toast.bottomAnchor constraintEqualToAnchor:aboveView.topAnchor constant:-12]];
     else if (bottom) [constraints addObject:[toast.bottomAnchor constraintEqualToAnchor:host.safeAreaLayoutGuide.bottomAnchor constant:-12]];
     else [constraints addObject:[toast.topAnchor constraintEqualToAnchor:host.safeAreaLayoutGuide.topAnchor constant:8]];
@@ -1553,34 +1648,44 @@ NSString *LSRelativeDate(NSDate *date) {
     return [formatter localizedStringForDate:date relativeToDate:NSDate.date];
 }
 
-NSString *LSResumeSummary(LSResumeOffer *offer, BOOL spoken) {
-    // Made once: the floating button's menu builds this each time it opens.
-    static MKDistanceFormatter *shortDistance, *spokenDistance;
+NSString *LSTimeLeftText(double seconds, BOOL spoken) {
+    if (!isfinite(seconds)) return @"—";
+    // Made once: playback asks four times a second.
     static NSDateComponentsFormatter *shortTime, *spokenTime;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        shortDistance = [[MKDistanceFormatter alloc] init];
-        shortDistance.unitStyle = MKDistanceFormatterUnitStyleAbbreviated;
-        spokenDistance = [[MKDistanceFormatter alloc] init];
-        spokenDistance.unitStyle = MKDistanceFormatterUnitStyleFull;
         shortTime = [[NSDateComponentsFormatter alloc] init];
         spokenTime = [[NSDateComponentsFormatter alloc] init];
-        for (NSDateComponentsFormatter *formatter in @[shortTime, spokenTime]) {
-            formatter.allowedUnits = NSCalendarUnitHour | NSCalendarUnitMinute;
-            formatter.maximumUnitCount = 2;
-        }
-        shortTime.unitsStyle = NSDateComponentsFormatterUnitsStyleAbbreviated;
+        // Never the "8m" of the shortest style: beside a distance that reads as eight meters.
+        shortTime.unitsStyle = NSDateComponentsFormatterUnitsStyleShort;
         spokenTime.unitsStyle = NSDateComponentsFormatterUnitsStyleFull;
     });
+    NSDateComponentsFormatter *formatter = spoken ? spokenTime : shortTime;
+    seconds = MAX(0, seconds);
+    if (seconds < 60) {
+        formatter.allowedUnits = NSCalendarUnitSecond;
+        return [formatter stringFromTimeInterval:ceil(seconds)] ?: @"—";
+    }
+    formatter.allowedUnits = NSCalendarUnitHour | NSCalendarUnitMinute;
+    // A split second over the minute, as a computed trip time often is, does not make it another one.
+    return [formatter stringFromTimeInterval:ceil(seconds / 60 - 0.01) * 60] ?: @"—";
+}
+
+NSString *LSCountdownText(double seconds) {
+    long total = isfinite(seconds) ? (long)ceil(MAX(0, seconds)) : 0;
+    return total >= 3600 ? [NSString stringWithFormat:@"%ld:%02ld:%02ld", total / 3600, total / 60 % 60, total % 60]
+                         : [NSString stringWithFormat:@"%ld:%02ld", total / 60, total % 60];
+}
+
+NSString *LSResumeSummary(LSResumeOffer *offer, BOOL spoken) {
     if (!offer) return @"";
-    NSString *along = [spoken ? spokenDistance : shortDistance stringFromDistance:MAX(0, offer.covered)];
+    NSString *along = LSDistanceText(offer.covered, spoken);
     NSTimeInterval seconds = offer.remainingTime;
     NSString *left;
     if (isfinite(seconds) && seconds > 0) {
-        NSString *time = seconds < 60 ? (spoken ? @"under a minute" : @"under 1 min") : [spoken ? spokenTime : shortTime stringFromTimeInterval:seconds];
-        left = [NSString stringWithFormat:@"%@ left", time];
+        left = [NSString stringWithFormat:@"%@ left", LSTimeLeftText(seconds, spoken)];
     } else {
-        left = [NSString stringWithFormat:@"%@ to go", [spoken ? spokenDistance : shortDistance stringFromDistance:offer.remainingDistance]];
+        left = [NSString stringWithFormat:@"%@ to go", LSDistanceText(offer.remainingDistance, spoken)];
     }
     return [NSString stringWithFormat:spoken ? @"From about %@ along, %@" : @"From about %@ · %@", along, left];
 }
@@ -1739,6 +1844,7 @@ UIView *LSTipView(NSString *symbol, NSString *title, NSString *message, dispatch
 @property (nonatomic, strong) UILabel *label;
 @property (nonatomic, strong) UIImageView *lsSymbolView;
 @property (nonatomic, strong, nullable) UIColor *lsColor;
+@property (nonatomic, strong) UILabel *lsCountdownLabel;
 @property (nonatomic, copy, nullable) NSString *lsSymbol;
 @property (nonatomic) BOOL lsActive;
 @property (nonatomic) BOOL lsPulsing;
@@ -1776,9 +1882,16 @@ static NSString *LSSymbolForSessionTitle(NSString *title) {
         // The priorities stay at their defaults: a chip that refuses to stretch pulled the whole
         // route column down to its own width while it was alone in its row. Rows that hold a chip
         // give the other view lower priorities instead.
+        // Digits of one width, so the chip keeps its size while it counts.
+        _lsCountdownLabel = LSLabel(@"", UIFontTextStyleFootnote);
+        _lsCountdownLabel.font = LSNumberFont(UIFontTextStyleFootnote, UIFontWeightSemibold, 22);
+        _lsCountdownLabel.numberOfLines = 1;
+        _lsCountdownLabel.hidden = YES;
+        [_lsCountdownLabel setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+        [_lsCountdownLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
         [self ls_updateSymbolSize];
         LSInstallLargeContentViewer(self);
-        UIStackView *row = LSRow(@[_dot, _lsSymbolView, _label], 5);
+        UIStackView *row = LSRow(@[_dot, _lsSymbolView, _label, _lsCountdownLabel], 5);
         [self addSubview:row];
         // Width below required: the stack view collapses the dot to zero while a symbol shows.
         NSLayoutConstraint *dotWidth = [_dot.widthAnchor constraintEqualToConstant:8];
@@ -1819,6 +1932,12 @@ static NSString *LSSymbolForSessionTitle(NSString *title) {
     BOOL high = traits.accessibilityContrast == UIAccessibilityContrastHigh && self.lsColor;
     self.layer.borderWidth = high ? 1 : 0;
     self.layer.borderColor = high ? [[self.lsColor resolvedColorWithTraitCollection:traits] colorWithAlphaComponent:0.7].CGColor : nil;
+}
+- (NSString *)countdown { return self.lsCountdownLabel.hidden ? nil : self.lsCountdownLabel.text; }
+- (void)setCountdown:(NSString *)countdown {
+    BOOL hidden = !countdown.length;
+    if (!hidden && ![self.lsCountdownLabel.text isEqualToString:countdown]) self.lsCountdownLabel.text = countdown;
+    if (self.lsCountdownLabel.hidden != hidden) self.lsCountdownLabel.hidden = hidden;
 }
 - (void)setTitle:(NSString *)title color:(UIColor *)color active:(BOOL)active {
     [self setTitle:title symbol:LSSymbolForSessionTitle(title) color:color active:active];

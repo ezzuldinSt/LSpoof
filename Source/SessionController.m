@@ -1,6 +1,8 @@
 #import "SessionController.h"
 #import "PersistenceManager.h"
 #import "LSSettings.h"
+#import "LSSpeed.h"
+#import "LSUnits.h"
 #import <UIKit/UIKit.h>
 #import <os/lock.h>
 
@@ -12,6 +14,8 @@ NSNotificationName const LSSessionDidChangeNotification = @"LSSessionDidChange";
 @property (nonatomic, assign) uint64_t generation;
 @property (nonatomic, assign) BOOL fluctuationEnabled;
 @property (nonatomic, assign) double fluctuationRadius;
+@property (nonatomic, assign) BOOL signalLost;
+@property (nonatomic, assign) BOOL steered;
 @end
 @implementation LSSessionSnapshot
 @end
@@ -51,6 +55,9 @@ NSNotificationName const LSSessionDidChangeNotification = @"LSSessionDidChange";
     // Bumped by every start, held location and turn-off, so a slow restore can tell it is stale.
     uint64_t _routeRevision;
     BOOL _restoreStarted;
+    // Moving by hand. Main thread.
+    BOOL _steering;
+    double _steerSpeed;
 }
 @property (nonatomic, strong, nullable) LSRoute *retainedRoute;
 @end
@@ -108,11 +115,20 @@ NSNotificationName const LSSessionDidChangeNotification = @"LSSessionDidChange";
     BOOL wander = isfinite(placeRadius) ? placeRadius > 0 : store.fluctuationEnabled;
     snapshot.fluctuationEnabled = mode == LSSessionModeStatic && wander;
     snapshot.fluctuationRadius = isfinite(placeRadius) && placeRadius > 0 ? placeRadius : store.fluctuationRadius;
-    if (mode != LSSessionModeOff && CLLocationCoordinate2DIsValid(coordinate)) {
-        double speed = mode == LSSessionModeMoving ? simulator.currentSpeed : 0.0;
-        double accuracy = mode == LSSessionModeMoving || mode == LSSessionModePaused
-            ? [LSRouteSimulator horizontalAccuracyForMode:simulator.transportMode] : 6.0;
-        snapshot.location = [[CLLocation alloc] initWithCoordinate:coordinate altitude:store.altitude
+    LSSessionSnapshot *last = self.snapshot;
+    snapshot.steered = _steering && mode == LSSessionModeMoving;
+    BOOL route = !snapshot.steered && (mode == LSSessionModeMoving || mode == LSSessionModePaused);
+    snapshot.signalLost = route && simulator.signalLost;
+    if (snapshot.signalLost && last.location && last.generation == _generation && (last.signalLost || last.mode == LSSessionModeMoving)) {
+        // The last fix from before the tunnel, as old as it is.
+        snapshot.location = last.location;
+    } else if (mode != LSSessionModeOff && CLLocationCoordinate2DIsValid(coordinate)) {
+        double speed = snapshot.steered ? _steerSpeed : (mode == LSSessionModeMoving ? simulator.currentSpeed : 0.0);
+        double accuracy = route ? [LSRouteSimulator horizontalAccuracyForMode:simulator.transportMode] : 6.0;
+        // Up in a garage, with concrete all around (#34); the car also stays there once parked.
+        double inside = route ? simulator.visitAccuracy : store.heldAccuracy, height = route ? simulator.height : store.heldHeight;
+        if (isfinite(inside) && inside > 0) accuracy = inside;
+        snapshot.location = [[CLLocation alloc] initWithCoordinate:coordinate altitude:store.altitude + height
                                               horizontalAccuracy:accuracy verticalAccuracy:6.0
                                                           course:heading speed:speed timestamp:[NSDate date]];
     } else {
@@ -132,20 +148,34 @@ NSNotificationName const LSSessionDidChangeNotification = @"LSSessionDidChange";
 }
 
 - (BOOL)applyStaticCoordinate:(CLLocationCoordinate2D)coordinate radiusOverride:(double)radius {
-    return [self applyStaticCoordinate:coordinate radiusOverride:radius keepRoute:NO];
+    // The same spot again, with another radius say, is still up in its garage.
+    LSSessionSnapshot *now = self.snapshot;
+    CLLocationCoordinate2D held = now.location.coordinate;
+    BOOL same = now.mode == LSSessionModeStatic && now.location && fabs(held.latitude - coordinate.latitude) < 1e-7 && fabs(held.longitude - coordinate.longitude) < 1e-7;
+    PersistenceManager *store = [PersistenceManager shared];
+    return [self applyStaticCoordinate:coordinate radiusOverride:radius keepRoute:NO height:same ? store.heldHeight : 0 accuracy:same ? store.heldAccuracy : 0];
 }
 
-- (BOOL)applyStaticCoordinate:(CLLocationCoordinate2D)coordinate radiusOverride:(double)radius keepRoute:(BOOL)keepRoute {
+- (void)holdAtHeight:(double)height accuracy:(double)accuracy {
+    PersistenceManager *store = [PersistenceManager shared];
+    if (store.heldHeight != height) store.heldHeight = height;
+    if (store.heldAccuracy != accuracy) store.heldAccuracy = accuracy;
+}
+
+- (BOOL)applyStaticCoordinate:(CLLocationCoordinate2D)coordinate radiusOverride:(double)radius keepRoute:(BOOL)keepRoute height:(double)height accuracy:(double)accuracy {
     if (!CLLocationCoordinate2DIsValid(coordinate)) return NO;
     __block BOOL applied = NO;
     [self onMain:^{
         [PersistenceManager shared].activeRadiusOverride = radius;
         BOOL wasOff = self.snapshot.mode == LSSessionModeOff;
+        // The joystick takes hold of the new place by itself; until then it moves nothing.
+        self->_steering = NO;
         self->_pausedForBackground = NO;
         [[LSRouteSimulator shared] stop];
         PersistenceManager *store = [PersistenceManager shared];
         applied = [store setSpoofCoordinate:coordinate enabled:YES];
         if (!applied) return;
+        [self holdAtHeight:height accuracy:accuracy];
         store.simulationWasActive = NO;
         self.retainedRoute = nil;
         self->_routeRevision++;
@@ -163,12 +193,24 @@ NSNotificationName const LSSessionDidChangeNotification = @"LSSessionDidChange";
     return started;
 }
 
+// A drift pattern for a run whose speed varies: the one it already has, or a new one, so the
+// same route played twice doesn't slow down at the same doors.
+static LSPlaybackOptions *LSOptionsWithPattern(LSPlaybackOptions *options, NSUInteger current) {
+    NSUInteger seed = current ?: options.variationSeed;
+    // It also picks the lights that are red and how long a drive-thru takes.
+    if (seed == 0) seed = LSNewVariationSeed();
+    if (seed == options.variationSeed) return options;
+    LSPlaybackOptions *seeded = [options copy];
+    seeded.variationSeed = seed;
+    return seeded;
+}
+
 // Main thread. routeID nil is a new run, written to disk; otherwise it continues that one.
 - (BOOL)beginRoute:(LSRoute *)route options:(LSPlaybackOptions *)options covered:(double)covered wait:(double)wait routeID:(nullable NSString *)routeID {
     BOOL wasOff = self.snapshot.mode == LSSessionModeOff;
     LSRouteSimulator *simulator = [LSRouteSimulator shared];
     LSPlaybackOptions *previous = simulator.options;
-    simulator.options = options;
+    simulator.options = LSOptionsWithPattern(options, 0);
     // The engine validates the complete replacement before stopping the old route.
     BOOL started = covered > 0 || wait > 0 ? [simulator startWithRoute:route covered:covered waitRemaining:wait] : [simulator startWithRoute:route];
     if (!started) {
@@ -176,6 +218,7 @@ NSNotificationName const LSSessionDidChangeNotification = @"LSSessionDidChange";
         return NO;
     }
     self.retainedRoute = route;
+    _steering = NO;
     _pausedForBackground = NO;
     _lastCheckpoint = NSProcessInfo.processInfo.systemUptime;
     _routeRevision++;
@@ -215,7 +258,7 @@ NSNotificationName const LSSessionDidChangeNotification = @"LSSessionDidChange";
     checkpoint.total = route.distance;
     checkpoint.covered = MIN(route.distance, MAX(0, simulator.distanceCovered));
     checkpoint.nextStop = simulator.nextStopIndex;
-    checkpoint.waitRemaining = simulator.isWaitingAtStop ? simulator.waitRemaining : 0;
+    checkpoint.waitRemaining = simulator.isWaitingAtStop ? simulator.waitRemaining : (simulator.isHeldUp ? simulator.heldUpRemaining : 0);
     checkpoint.playback = simulator.options.playback;
     return checkpoint;
 }
@@ -302,7 +345,8 @@ NSNotificationName const LSSessionDidChangeNotification = @"LSSessionDidChange";
     if (![options isKindOfClass:LSPlaybackOptions.class] || !options.isValid) return NO;
     [self onMain:^{
         LSRouteSimulator *simulator = [LSRouteSimulator shared];
-        simulator.options = options;
+        // The playing run keeps its drift pattern, whatever else changes.
+        simulator.options = LSOptionsWithPattern(options, simulator.options.variationSeed);
         if (simulator.isSimulating) {
             // A resume continues at the speed and motion it last had.
             [self saveCheckpoint:[self currentCheckpoint]];
@@ -313,14 +357,9 @@ NSNotificationName const LSSessionDidChangeNotification = @"LSSessionDidChange";
     return YES;
 }
 
-// Small steps at walking pace, bigger ones at driving speeds.
+// Round values of the unit the speed is shown in.
 static double LSNextSpeed(double kmh, NSInteger direction) {
-    static const double steps[] = {1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80, 90, 100,
-                                   110, 120, 130, 150, 175, 200, 250, 300, 400, 500};
-    size_t count = sizeof(steps) / sizeof(steps[0]);
-    if (direction > 0) { for (size_t i = 0; i < count; i++) if (steps[i] > kmh + 0.01) return steps[i]; return 500; }
-    for (size_t i = count; i > 0; i--) if (steps[i - 1] < kmh - 0.01) return steps[i - 1];
-    return 1;
+    return LSNextSpeedKmh(kmh, direction > 0 ? 1 : -1, LSUsesMiles());
 }
 
 static double LSNextMultiplier(double multiplier, NSInteger direction) {
@@ -336,15 +375,19 @@ static double LSNextMultiplier(double multiplier, NSInteger direction) {
     __block BOOL updated = NO;
     [self onMain:^{
         LSRouteSimulator *simulator = [LSRouteSimulator shared];
-        if (self.retainedRoute != simulator.route) return;
-        updated = [simulator replaceRouteKeepingProgress:route];
+        LSRoute *retained = self.retainedRoute;
+        if (!retained || ![route hasSamePathAs:retained]) return;
+        // After a relaunch only the session has the route; the engine gets it when it resumes.
+        updated = simulator.route == retained ? [simulator replaceRouteKeepingProgress:route] : !simulator.isSimulating;
         if (!updated) return;
         self.retainedRoute = route;
+        self->_cachedOffer = nil;
         // The same run with new leg settings: a relaunch resumes it with them.
         if (self->_activeRouteID) {
             [self persistRoute:route identifier:self->_activeRouteID];
             [self saveCheckpoint:[self currentCheckpoint]];
         }
+        if (!simulator.isSimulating) return;
         [self publishMode:simulator.isPaused ? LSSessionModePaused : LSSessionModeMoving
               coordinate:simulator.currentCoordinate heading:simulator.currentHeading];
     }];
@@ -357,6 +400,14 @@ static double LSNextMultiplier(double multiplier, NSInteger direction) {
         LSRouteSimulator *simulator = [LSRouteSimulator shared];
         if (!simulator.isSimulating || direction == 0) return;
         LSPlaybackOptions *options = [simulator.options copy];
+        if (simulator.currentLegFollowsRoad) {
+            // In tenths over or under the limit, half of it to half as much again.
+            double next = MAX(0.5, MIN(1.5, round(options.limitFactor * 10 + (direction > 0 ? 1 : -1)) / 10));
+            changed = fabs(next - options.limitFactor) > 0.001;
+            options.limitFactor = next;
+            if (changed) [self updatePlaybackOptions:options];
+            return;
+        }
         if (simulator.currentLegHasOwnSpeed) {
             // The leg being played changes, so the location speeds up or slows down now.
             LSRoute *route = simulator.route;
@@ -392,6 +443,8 @@ static double LSNextMultiplier(double multiplier, NSInteger direction) {
     PersistenceManager *store = [PersistenceManager shared];
     store.heading = simulator.currentHeading;
     [store setSpoofCoordinate:simulator.currentCoordinate enabled:YES];
+    double accuracy = simulator.visitAccuracy;
+    [self holdAtHeight:simulator.height accuracy:isfinite(accuracy) ? round(accuracy) : 0];
     _lastCheckpoint = NSProcessInfo.processInfo.systemUptime;
     [self saveCheckpoint:[self currentCheckpoint]];
 }
@@ -431,14 +484,19 @@ static double LSNextMultiplier(double multiplier, NSInteger direction) {
 
 - (void)stopAndHold {
     [self onMain:^{
-        CLLocation *location = self.snapshot.location;
-        if (!location) return;
+        LSSessionSnapshot *snapshot = self.snapshot;
+        if (!snapshot.location) return;
+        // In a tunnel the snapshot is still at its entrance; the car is where the engine says.
+        LSRouteSimulator *simulator = [LSRouteSimulator shared];
+        CLLocationCoordinate2D spot = snapshot.signalLost ? simulator.currentCoordinate : snapshot.location.coordinate;
+        CLLocationDirection course = snapshot.signalLost ? simulator.currentHeading : snapshot.location.course;
         LSRoute *route = self.retainedRoute;
         // Taken before the engine stops: the held spot is where Resume route goes on from.
         LSRouteCheckpoint *checkpoint = [self currentCheckpoint] ?: self->_checkpoint;
         NSString *routeID = self->_activeRouteID;
-        [PersistenceManager shared].heading = location.course;
-        [self applyStaticCoordinate:location.coordinate radiusOverride:NAN keepRoute:YES];
+        [PersistenceManager shared].heading = course;
+        double accuracy = simulator.isSimulating ? simulator.visitAccuracy : NAN;
+        [self applyStaticCoordinate:spot radiusOverride:NAN keepRoute:YES height:simulator.isSimulating ? simulator.height : 0 accuracy:isfinite(accuracy) ? accuracy : 0];
         self.retainedRoute = route;
         if (route && routeID && [checkpoint.routeID isEqualToString:routeID]) {
             self->_activeRouteID = routeID;
@@ -451,15 +509,70 @@ static double LSNextMultiplier(double multiplier, NSInteger direction) {
 
 - (void)disable {
     [self onMain:^{
+        self->_steering = NO;
         self->_pausedForBackground = NO;
         [[LSRouteSimulator shared] stop];
         [PersistenceManager shared].activeRadiusOverride = NAN;
         [[PersistenceManager shared] clearSpoof];
+        [self holdAtHeight:0 accuracy:0];
         self.retainedRoute = nil;
         self->_routeRevision++;
         [self forgetPersistedRoute];
         self->_generation++;
         [self publishMode:LSSessionModeOff coordinate:kCLLocationCoordinate2DInvalid heading:0.0];
+    }];
+}
+
+#pragma mark - By hand (#34)
+
+- (BOOL)isSteering { return _steering; }
+
+- (BOOL)beginSteering {
+    __block BOOL began = NO;
+    [self onMain:^{
+        if ([LSRouteSimulator shared].isSimulating) [self stopAndHold];
+        if (self.snapshot.mode != LSSessionModeStatic || !self.snapshot.location) return;
+        self->_steering = began = YES;
+        self->_steerSpeed = 0;
+    }];
+    return began;
+}
+
+- (void)steerTo:(CLLocationCoordinate2D)coordinate heading:(CLLocationDirection)heading speed:(double)speed {
+    [self onMain:^{
+        if (!self->_steering || !CLLocationCoordinate2DIsValid(coordinate)) return;
+        PersistenceManager *store = [PersistenceManager shared];
+        BOOL moves = speed > 0, moved = self.snapshot.mode == LSSessionModeMoving;
+        if (moves && !moved) {
+            // Whatever belonged to the spot stays behind: a saved place's own wandering, a floor
+            // of a garage, a route that had arrived there. One that stopped part-way can resume.
+            store.activeRadiusOverride = NAN;
+            [self holdAtHeight:0 accuracy:0];
+            if (self.retainedRoute && !self.resumeOffer) {
+                self.retainedRoute = nil;
+                self->_routeRevision++;
+                [self forgetPersistedRoute];
+                [[LSRouteSimulator shared] stop];
+            }
+        }
+        self->_steerSpeed = moves ? speed : 0;
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        if (!moves || now - self->_lastCheckpoint >= 5.0) {
+            store.heading = heading;
+            [store setSpoofCoordinate:coordinate enabled:YES];
+            self->_lastCheckpoint = now;
+        }
+        [self publishMode:moves ? LSSessionModeMoving : LSSessionModeStatic coordinate:coordinate heading:heading];
+    }];
+}
+
+- (void)endSteering {
+    [self onMain:^{
+        if (!self->_steering) return;
+        // Also when let go in the middle of a step: it holds where it is.
+        CLLocation *last = self.snapshot.location;
+        if (self.snapshot.mode == LSSessionModeMoving && last) [self steerTo:last.coordinate heading:last.course speed:0];
+        self->_steering = NO;
     }];
 }
 

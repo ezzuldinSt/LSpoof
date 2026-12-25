@@ -1,6 +1,7 @@
 // Host tests for the route motion model. Run with Tests/run.sh.
 #include "../Source/RouteMotion.h"
 #include "../Source/RouteGeometry.h"
+#include "../Source/LSSpeed.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,7 +61,7 @@ static void testCornerRadii(void) {
 
 static void testConstantSpeed(void) {
     Path path = makeL(500, 10);
-    LSMotionRoute route = {path.cum, path.radius, NULL, path.count, NULL, NULL, 0, NULL, 0};
+    LSMotionRoute route = {.cumulative = path.cum, .cornerRadius = path.radius, .count = path.count};
     LSMotionParams params = driving(false);
     double total = LSMotionTotal(&route);
     double duration = LSMotionEstimateDuration(&route, &params, 1.0, 1e6);
@@ -74,7 +75,7 @@ static void testConstantSpeed(void) {
 
 static void testSmoothMotion(void) {
     Path path = makeL(400, 5);
-    LSMotionRoute route = {path.cum, path.radius, NULL, path.count, NULL, NULL, 0, NULL, 0};
+    LSMotionRoute route = {.cumulative = path.cum, .cornerRadius = path.radius, .count = path.count};
     LSMotionParams params = driving(true);
     LSMotionState state; LSMotionReset(&state);
     double t = 0, maxSpeed = 0, cornerSpeed = INFINITY, previousCovered = 0;
@@ -106,7 +107,7 @@ static void testStops(void) {
     Path path = makeL(300, 5);
     double stops[] = {150.0, 450.0};
     double dwell[] = {-1.0, -1.0};
-    LSMotionRoute route = {path.cum, path.radius, NULL, path.count, stops, dwell, 2, NULL, 0};
+    LSMotionRoute route = {.cumulative = path.cum, .cornerRadius = path.radius, .count = path.count, .stopDistance = stops, .stopDwell = dwell, .stopCount = 2};
     LSMotionParams params = driving(false);
     params.defaultDwell = 30.0;
     double plain = LSMotionTotal(&route) / params.cruiseSpeed;
@@ -136,7 +137,7 @@ static void testRecordedPace(void) {
     for (size_t i = 1; i < path.count; i++) speeds[i] = i < path.count / 2 ? 2.0 : 4.0;
     double stops[] = {50.0};
     double dwell[] = {20.0};
-    LSMotionRoute route = {path.cum, path.radius, speeds, path.count, stops, dwell, 1, NULL, 0};
+    LSMotionRoute route = {.cumulative = path.cum, .cornerRadius = path.radius, .recordedSpeed = speeds, .count = path.count, .stopDistance = stops, .stopDwell = dwell, .stopCount = 1};
     LSMotionParams params = driving(false);
     params.useRecordedPace = true;
     double expected = 0;
@@ -157,7 +158,7 @@ static void testSeekAndGuards(void) {
     Path path = makeL(100, 10);
     double stops[] = {50.0};
     double dwell[] = {-1.0};
-    LSMotionRoute route = {path.cum, path.radius, NULL, path.count, stops, dwell, 1, NULL, 0};
+    LSMotionRoute route = {.cumulative = path.cum, .cornerRadius = path.radius, .count = path.count, .stopDistance = stops, .stopDwell = dwell, .stopCount = 1};
     LSMotionParams params = driving(false); params.defaultDwell = 5;
     LSMotionState state;
     LSMotionSeek(&route, &state, 120.0);
@@ -169,7 +170,7 @@ static void testSeekAndGuards(void) {
     LSMotionReset(&state);
     CHECK(LSMotionStep(&route, &params, &state, NAN) == 0.0 && state.covered == 0.0, "NaN time is ignored");
     CHECK(LSMotionStep(&route, &params, &state, -1.0) == 0.0, "negative time is ignored");
-    LSMotionRoute empty = {path.cum, NULL, NULL, 1, NULL, NULL, 0, NULL, 0};
+    LSMotionRoute empty = {.cumulative = path.cum, .count = 1};
     CHECK(isnan(LSMotionEstimateDuration(&empty, &params, 1, 100)), "a one-point route has no duration");
     params.cruiseSpeed = 0.5;
     CHECK(isnan(LSMotionEstimateDuration(&route, &params, 1, 10)), "the estimate stops at its limit");
@@ -246,7 +247,7 @@ static void testLegSpeedsSteady(void) {
     Path path = makeLine(900, 10);
     LSMotionLeg legs[3];
     makeDriveWalkDrive(&path, legs, false);
-    LSMotionRoute route = {path.cum, path.radius, NULL, path.count, NULL, NULL, 0, legs, 3};
+    LSMotionRoute route = {.cumulative = path.cum, .cornerRadius = path.radius, .count = path.count, .legs = legs, .legCount = 3};
     LSMotionParams params = driving(false);
     params.cruiseSpeed = 30 / 3.6;   // The route's own speed: no leg uses it here.
     double total = LSMotionTotal(&route);
@@ -306,7 +307,7 @@ static void testLegHaltsSmooth(void) {
     Path path = makeLine(900, 5);
     LSMotionLeg legs[3];
     makeDriveWalkDrive(&path, legs, true);
-    LSMotionRoute route = {path.cum, path.radius, NULL, path.count, NULL, NULL, 0, legs, 3};
+    LSMotionRoute route = {.cumulative = path.cum, .cornerRadius = path.radius, .count = path.count, .legs = legs, .legCount = 3};
     LSMotionParams params = driving(true);
     LSMotionState state; LSMotionReset(&state);
     double t = 0, previousSpeed = 0, maxWalk = 0, maxDrive = 0;
@@ -360,7 +361,286 @@ static void testLegHaltsSmooth(void) {
     freePath(&path);
 }
 
+static void testRunning(void) {
+    CHECK(LSMotionKindForKmh(8) == LSMotionKindRunning && LSMotionKindForKmh(14) == LSMotionKindRunning && LSMotionKindForKmh(14.1) == LSMotionKindCycling,
+          "8 to 14 km/h move like running");
+    LSMotionParams walk = {0}, run = {0};
+    LSMotionApplyPhysics(&walk, LSMotionKindWalking, 1);
+    LSMotionApplyPhysics(&run, LSMotionKindRunning, 1);
+    CHECK(run.acceleration > walk.acceleration && run.minimumCornerSpeed > walk.minimumCornerSpeed && run.variationLength > walk.variationLength,
+          "running is quicker than walking");
+    LSMotionLeg legs[4];
+    double ends[4] = {100, 200, 300, 400};
+    double speeds[4] = {5, 12, 12, 50};
+    unsigned long same[4] = {kWalkingPath, kWalkingPath, 0, 0}, mixed[4] = {kDrivingPath, 0, kDrivingPath, kWalkingPath};
+    LSMotionFillLegs(legs, 4, ends, speeds, same, LSMotionKindWalking, 1);
+    CHECK(!legs[0].haltAtEnd, "breaking into a run does not stop first");
+    CHECK(!legs[1].haltAtEnd, "leaving the streets at the same pace does not stop");
+    CHECK(legs[2].haltAtEnd, "getting into a car stops, streets or not");
+    double drives[4] = {50, 50, 50, 50};
+    LSMotionFillLegs(legs, 4, ends, drives, mixed, LSMotionKindDriving, 1);
+    CHECK(!legs[0].haltAtEnd && !legs[1].haltAtEnd && legs[2].haltAtEnd, "only a change of streets stops a drive");
+}
+
+static void testVariation(void) {
+    double low = 1, high = -1, sum = 0, biggestStep = 0, previous = LSMotionVariationAt(0, 40, 7);
+    int differs = 0;
+    for (int i = 0; i <= 200000; i++) {
+        double meters = i * 0.1, value = LSMotionVariationAt(meters, 40, 7);
+        low = fmin(low, value); high = fmax(high, value); sum += value;
+        biggestStep = fmax(biggestStep, fabs(value - previous));
+        previous = value;
+        if (fabs(value - LSMotionVariationAt(meters, 40, 8)) > 0.05) differs++;
+    }
+    CHECK(low >= -1 && high <= 1 && low < -0.6 && high > 0.6, "the drift uses most of its range (%.2f to %.2f)", low, high);
+    CHECK(fabs(sum / 200001) < 0.05, "it is centred on the set speed (%.3f)", sum / 200001);
+    CHECK(biggestStep < 0.03, "it is smooth (%.4f in 10 cm)", biggestStep);
+    CHECK(differs > 100000, "another seed is another pattern");
+    CHECK(LSMotionVariationAt(123.4, 40, 7) == LSMotionVariationAt(123.4, 40, 7), "the same place and seed give the same drift");
+    CHECK(LSMotionVariationAt(NAN, 40, 7) == 0 && isfinite(LSMotionVariationAt(10, 0, 0)), "odd arguments are safe");
+    CHECK(LSMotionVariationForLevel(0) == 0 && LSMotionVariationForLevel(-3) == 0 && LSMotionVariationForLevel(9) == LSMotionVariationForLevel(5), "levels are clamped");
+    for (int level = 1; level <= 5; level++) CHECK(LSMotionVariationForLevel(level) > LSMotionVariationForLevel(level - 1), "level %d drifts more", level);
+
+    // A 2 km walk: live playback at 0.1 s, an estimate at 1 s and a resumed trip all agree.
+    Path path = makeLine(2000, 10);
+    LSMotionRoute route = {.cumulative = path.cum, .cornerRadius = path.radius, .count = path.count};
+    for (int smooth = 0; smooth < 2; smooth++) {
+        LSMotionParams params = {0};
+        LSMotionApplyPhysics(&params, LSMotionKindWalking, 1);
+        params.cruiseSpeed = 5 / 3.6; params.smooth = smooth; params.substep = 0.1;
+        double plain = LSMotionEstimateDuration(&route, &params, 1.0, 1e6);
+        params.variation = LSMotionVariationForLevel(3); params.variationSeed = 42;
+        LSMotionState state; LSMotionReset(&state);
+        double t = 0, slowest = INFINITY, fastest = 0, half = -1;
+        while (!state.finished && t < 1e5) {
+            LSMotionStep(&route, &params, &state, 0.1);
+            t += 0.1;
+            if (half < 0 && state.covered >= 1000) half = t;
+            if (state.covered > 50 && state.covered < 1950) { slowest = fmin(slowest, state.speed); fastest = fmax(fastest, state.speed); }
+        }
+        CHECK(state.finished && slowest < params.cruiseSpeed * 0.96 && fastest > params.cruiseSpeed * 1.04, "the pace drifts (%.2f to %.2f m/s)", slowest, fastest);
+        CHECK(slowest >= params.cruiseSpeed * 0.9 - 1e-9 && fastest <= params.cruiseSpeed * 1.1 + 1e-9, "and stays within its level");
+        CHECK(fabs(t / plain - 1) < 0.04, "the trip takes about as long (%.0f s vs %.0f s)", t, plain);
+        params.substep = 0.5;
+        double estimate = LSMotionEstimateDuration(&route, &params, 1.0, 1e6);
+        CHECK(fabs(estimate - t) < 2.0, "the estimate matches live playback (%.1f vs %.1f)", estimate, t);
+        LSMotionSeek(&route, &state, 1000);
+        double rest = 0;
+        params.substep = 0.1;
+        while (!state.finished && rest < 1e5) { LSMotionStep(&route, &params, &state, 0.1); rest += 0.1; }
+        CHECK(fabs(half + rest - t) < 3.0, "a resumed trip follows the same pattern (%.1f vs %.1f)", half + rest, t);
+        params.useRecordedPace = true;
+        LSMotionReset(&state);
+        CHECK(LSMotionCruise(&route, &params, &state) == params.cruiseSpeed, "a recording is never varied");
+    }
+    freePath(&path);
+}
+
+static void testOwnWaits(void) {
+    Path path = makeLine(900, 10);
+    double stops[] = {200, 400, 600};
+    double dwell[] = {-1, -1, 20};
+    double waits[] = {60, NAN, 45};
+    LSMotionRoute route = {.cumulative = path.cum, .cornerRadius = path.radius, .count = path.count, .stopDistance = stops, .stopDwell = dwell, .stopCount = 3, .stopWait = waits};
+    LSMotionParams params = driving(false);
+    double plain = LSMotionTotal(&route) / params.cruiseSpeed;
+    CHECK(fabs(LSMotionEstimateDuration(&route, &params, 1.0, 1e6) - plain - 60) < 1e-6, "a gate waits although the route does not");
+    params.defaultDwell = 15;
+    CHECK(fabs(LSMotionEstimateDuration(&route, &params, 1.0, 1e6) - plain - 75) < 1e-6, "the other stop takes the route's wait");
+    waits[0] = 0;
+    CHECK(fabs(LSMotionEstimateDuration(&route, &params, 1.0, 1e6) - plain - 15) < 1e-6, "a stop can also be driven through");
+    CHECK(LSMotionDwellForStop(&route, &params, 2) == 0, "a recorded pause ignores a wait of its own");
+    waits[0] = -1;
+    CHECK(LSMotionDwellForStop(&route, &params, 0) == 15, "a negative wait means none of its own");
+    freePath(&path);
+}
+
+static void testSpeedUnits(void) {
+    CHECK(fabs(LSSpeedShown(50, true) - 31.0686) < 1e-3 && LSSpeedShown(50, false) == 50, "km/h shown in either unit");
+    CHECK(fabs(LSSpeedFromShown(LSSpeedShown(37.5, true), true) - 37.5) < 1e-12, "and back");
+    for (int miles = 0; miles < 2; miles++) {
+        double low = LSSpeedFromShown(LSSpeedShownMinimum(miles), miles), high = LSSpeedFromShown(LSSpeedShownMaximum(miles), miles);
+        CHECK(low >= 1 && high <= 500, "typed limits stay inside 1 to 500 km/h (%.2f to %.2f)", low, high);
+        double kmh = 1, last = 0;
+        int steps = 0;
+        while (kmh > last && steps < 100) { last = kmh; kmh = LSNextSpeedKmh(kmh, 1, miles); steps++; }
+        CHECK(steps < 40 && fabs(kmh - high) < 1e-9, "Faster ends at the fastest speed (%.2f after %d steps)", kmh, steps);
+        last = INFINITY; steps = 0;
+        while (kmh < last && steps < 100) { last = kmh; kmh = LSNextSpeedKmh(kmh, -1, miles); steps++; }
+        CHECK(steps < 40 && fabs(kmh - low) < 1e-9, "Slower ends at the slowest speed (%.2f after %d steps)", kmh, steps);
+    }
+    CHECK(LSNextSpeedKmh(5, 1, false) == 6 && LSNextSpeedKmh(5, -1, false) == 4 && LSNextSpeedKmh(50, 1, false) == 60, "metric steps are unchanged");
+    CHECK(fabs(LSSpeedShown(LSNextSpeedKmh(50, 1, true), true) - 35) < 1e-9 && fabs(LSSpeedShown(LSNextSpeedKmh(50, -1, true), true) - 30) < 1e-9,
+          "31 mph steps to round values");
+    CHECK(fabs(LSSpeedShown(LSNextSpeedKmh(8, 1, true), true) - 6) < 1e-9, "a jog that reads 5 mph steps to 6, not to 5");
+    CHECK(fabs(LSSpeedShown(LSNextSpeedKmh(80, 1, true), true) - 55) < 1e-9 && fabs(LSSpeedShown(LSNextSpeedKmh(40, 1, true), true) - 30) < 1e-9 &&
+          fabs(LSSpeedShown(LSNextSpeedKmh(120, -1, true), true) - 70) < 1e-9, "a speed that reads as a step moves on to the next one");
+    CHECK(LSNextSpeedKmh(49.7, 1, false) == 60 && LSNextSpeedKmh(49.7, -1, false) == 45, "in km/h too");
+    CHECK(LSNextSpeedKmh(500, 1, true) == 500 && LSNextSpeedKmh(1, -1, true) == 1, "speeds past the mph steps stay put");
+}
+
+// A 3 km road: 50 km/h, then 1 km at 30, then 100.
+static void testRoadLimits(void) {
+    Path path = makeLine(3000, 10);
+    double ends[] = {1000, 2000, 3000}, speeds[] = {50 / 3.6, 30 / 3.6, 100 / 3.6};
+    LSMotionRoute route = {.cumulative = path.cum, .cornerRadius = path.radius, .count = path.count, .limitEnd = ends, .limitSpeed = speeds, .limitCount = 3};
+    LSMotionParams params = driving(false);
+    params.cruiseSpeed = 40 / 3.6;
+    double total = LSMotionTotal(&route);
+    CHECK(fabs(LSMotionEstimateDuration(&route, &params, 1, 1e6) - total / (40 / 3.6)) < 0.01, "limits change nothing until they are followed");
+    params.followsLimits = true;
+    double exact = 1000 / speeds[0] + 1000 / speeds[1] + (total - 2000) / speeds[2];
+    CHECK(fabs(LSMotionEstimateDuration(&route, &params, 1, 1e6) - exact) < 0.05, "steady: each section at its own speed (%.2f, %.2f)", LSMotionEstimateDuration(&route, &params, 1, 1e6), exact);
+    params.limitFactor = 1.1;
+    CHECK(fabs(LSMotionEstimateDuration(&route, &params, 1, 1e6) - exact / 1.1) < 0.05, "a tenth over the limit");
+    params.limitFactor = 0;
+    params.trafficScale = 0.5;
+    CHECK(fabs(LSMotionEstimateDuration(&route, &params, 1, 1e6) - exact * 2) < 0.05, "traffic halves the speed");
+    params.trafficScale = 0;
+    speeds[1] = NAN;
+    CHECK(fabs(LSMotionEstimateDuration(&route, &params, 1, 1e6) - (exact - 1000 / (30 / 3.6) + 1000 / (40 / 3.6))) < 0.05, "an unknown section plays at the speed set");
+    params.limitFactor = 1.1;
+    CHECK(fabs(LSMotionEstimateDuration(&route, &params, 1, 1e6) - (exact - 1000 / (30 / 3.6) + 1000 / (40 / 3.6)) / 1.1) < 0.05, "a tenth faster there too");
+    params.limitFactor = 0;
+    speeds[1] = 30 / 3.6;
+    params.smooth = true;
+    LSMotionState state;
+    LSMotionReset(&state);
+    double fastestSlow = 0, atEnd = 0, fastest = 0;
+    while (!state.finished) {
+        LSMotionStep(&route, &params, &state, 0.1);
+        if (state.covered > 1005 && state.covered < 1995) fastestSlow = fmax(fastestSlow, state.speed);
+        if (state.covered > 990 && state.covered <= 1000) atEnd = state.speed;
+        fastest = fmax(fastest, state.speed);
+    }
+    CHECK(fastestSlow < speeds[1] + 0.6, "smooth: the slow part is not sped through (%.1f km/h)", fastestSlow * 3.6);
+    CHECK(atEnd < speeds[1] + 2.5, "and is braked for before its sign (%.1f km/h)", atEnd * 3.6);
+    CHECK(fastest > 95 / 3.6, "the fast part is used (%.1f km/h)", fastest * 3.6);
+    params.useRecordedPace = true;
+    double recorded[301];
+    for (size_t i = 0; i < path.count; i++) recorded[i] = 5;
+    route.recordedSpeed = recorded;
+    CHECK(fabs(LSMotionEstimateDuration(&route, &params, 1, 1e6) - 600) < 2, "a recording keeps its own pace");
+    // Seeking finds the section again.
+    params.useRecordedPace = false;
+    LSMotionSeek(&route, &state, 1500);
+    CHECK(state.limit == 1 && fabs(LSMotionCruise(&route, &params, &state) - speeds[1]) < 1e-9, "seeking lands on the right section");
+    freePath(&path);
+}
+
+static void testHalts(void) {
+    Path path = makeLine(2000, 10);
+    double at[] = {400, 900, 900, 1500}, waits[] = {20, 0, 5, 30};
+    LSMotionRoute route = {.cumulative = path.cum, .cornerRadius = path.radius, .count = path.count, .haltDistance = at, .haltWait = waits, .haltCount = 4};
+    LSMotionParams params = driving(false);
+    double plain = LSMotionTotal(&route) / params.cruiseSpeed;
+    CHECK(fabs(LSMotionEstimateDuration(&route, &params, 1, 1e6) - plain - 55) < 0.01, "red lights add their waits, green ones nothing (%.2f)", LSMotionEstimateDuration(&route, &params, 1, 1e6) - plain);
+    params.smooth = true;
+    LSMotionState state;
+    LSMotionReset(&state);
+    double stood[4] = {0}, before = 0;
+    int halts = 0;
+    bool was = false;
+    while (!state.finished && before < 1e5) {
+        before += LSMotionStep(&route, &params, &state, 0.1);
+        if (state.halted) {
+            if (!was) { CHECK(state.speed == 0 && fabs(state.covered - at[state.nextHalt - 1]) < 1e-6, "stands at the line (%.2f of %.0f)", state.covered, at[state.nextHalt - 1]); halts++; }
+            stood[state.nextHalt - 1] += 0.1;
+        }
+        was = state.halted;
+    }
+    CHECK(halts == 3 && fabs(stood[0] - 20) < 0.3 && stood[1] == 0 && fabs(stood[3] - 30) < 0.3, "each once, for its time (%d halts, %.1f s, %.1f s)", halts, stood[0], stood[3]);
+    // With a planned stop between and on them, and a leg that ends at one.
+    double stops[] = {900, 1200}, dwell[] = {-1, -1};
+    route.stopDistance = stops; route.stopDwell = dwell; route.stopCount = 2;
+    params.defaultDwell = 10;
+    for (int smooth = 0; smooth < 2; smooth++) {
+        params.smooth = smooth;
+        LSMotionReset(&state);
+        double halted = 0, dwelled = 0;
+        for (int i = 0; i < 100000 && !state.finished; i++) {
+            bool h = state.halted, d = state.dwelling;
+            double used = LSMotionStep(&route, &params, &state, 0.05);
+            if (h) halted += used; else if (d) dwelled += used;
+        }
+        CHECK(state.finished && fabs(halted - 55) < 0.6 && fabs(dwelled - 20) < 0.6, "stops and halts at one place both count (%.1f, %.1f s)", halted, dwelled);
+    }
+    // Replacing the halts under a moving state.
+    LSMotionSeek(&route, &state, 1000);
+    CHECK(state.nextHalt == 3, "seeking leaves the passed ones behind");
+    double later[] = {1100, 1800}, wait2[] = {10, 10};
+    route.haltDistance = later; route.haltWait = wait2; route.haltCount = 2;
+    LSMotionResync(&route, &state);
+    CHECK(state.nextHalt == 0, "new ones ahead count");
+    freePath(&path);
+}
+
+static void testHaltWaits(void) {
+    enum { kLights = 2000 };
+    static double at[kLights], waits[kLights], again[kLights];
+    static int kinds[kLights];
+    for (int i = 0; i < kLights; i++) { at[i] = i * 137.0; kinds[i] = LSMotionHaltLight; }
+    LSMotionFillHalts(waits, kLights, at, kinds, 5);
+    LSMotionFillHalts(again, kLights, at, kinds, 5);
+    int red = 0, same = 0, other = 0;
+    bool within = true;
+    double sum = 0;
+    for (int i = 0; i < kLights; i++) {
+        same += waits[i] == again[i];
+        if (waits[i] > 0) { red++; sum += waits[i]; within = within && waits[i] >= 4 && waits[i] <= 45; }
+    }
+    CHECK(within, "red lights last 4 to 45 s");
+    CHECK(same == kLights, "the same seed waits the same");
+    CHECK(red > kLights * 0.40 && red < kLights * 0.50, "%d of %d lights are red", red, kLights);
+    CHECK(sum / red > 22 && sum / red < 27, "%.1f s on average", sum / red);
+    LSMotionFillHalts(again, kLights, at, kinds, 6);
+    for (int i = 0; i < kLights; i++) other += (waits[i] > 0) != (again[i] > 0);
+    CHECK(other > kLights / 4, "another run meets other lights");
+    double place[2] = {500, 700}, wait[2];
+    int kind[2] = {LSMotionHaltStopSign, LSMotionHaltGate};
+    LSMotionFillHalts(wait, 2, place, kind, 1);
+    CHECK(wait[0] >= 1.5 && wait[0] <= 4.5 && wait[1] >= 30 && wait[1] <= 75, "a stop sign %.1f s, a gate %.0f s", wait[0], wait[1]);
+}
+
+static void testTraffic(void) {
+    Path path = makeLine(8000, 10);
+    double at[] = {2000, 5000}, waits[] = {30, 20};
+    LSMotionRoute route = {.cumulative = path.cum, .cornerRadius = path.radius, .count = path.count, .haltDistance = at, .haltWait = waits, .haltCount = 2};
+    LSMotionParams params = driving(true);
+    double waited = 0, free = LSMotionTimeBetween(&route, &params, 0, 8000, 1e6, &waited);
+    CHECK(fabs(waited - 50) < 1.1, "waits are told apart from driving (%.1f)", waited);
+    double wanted[] = {free * 1.5, free * 2.5, free * 0.9};
+    for (int i = 0; i < 3; i++) {
+        double scale = LSMotionTrafficScale(&route, &params, 0, 8000, wanted[i], 0.1, 3);
+        params.trafficScale = scale;
+        double taken = LSMotionTimeBetween(&route, &params, 0, 8000, 1e6, NULL);
+        params.trafficScale = 0;
+        CHECK(fabs(taken - wanted[i]) < wanted[i] * 0.012, "%.0f s asked, %.0f s driven at %.2f", wanted[i], taken, scale);
+    }
+    CHECK(LSMotionTrafficScale(&route, &params, 0, 8000, 20, 0.1, 1.2) == 1.2, "a free road is not raced along");
+    CHECK(LSMotionTrafficScale(&route, &params, 0, 8000, NAN, 0.1, 3) == 1, "no estimate, no change");
+    // Only the second leg is in traffic.
+    LSMotionLeg legs[2] = {{.end = 4000, .cruiseSpeed = NAN}, {.end = 8000, .cruiseSpeed = NAN, .trafficScale = 0.5}};
+    route.legs = legs; route.legCount = 2; route.haltCount = 0;
+    params.smooth = false;
+    CHECK(fabs(LSMotionEstimateDuration(&route, &params, 1, 1e6) - (4000 + 2 * (LSMotionTotal(&route) - 4000)) / params.cruiseSpeed) < 0.1, "traffic can be on one leg alone");
+    // A leg that follows the limits next to one that does not.
+    double ends[] = {8000}, speeds[] = {20};
+    route.limitEnd = ends; route.limitSpeed = speeds; route.limitCount = 1;
+    legs[1].trafficScale = 0; legs[1].followsLimits = true;
+    CHECK(fabs(LSMotionEstimateDuration(&route, &params, 1, 1e6) - 4000 / params.cruiseSpeed - (LSMotionTotal(&route) - 4000) / 20) < 0.1, "limits can be on one leg alone");
+    freePath(&path);
+}
+
 int main(void) {
+    testRoadLimits();
+    testHalts();
+    testHaltWaits();
+    testTraffic();
+    testRunning();
+    testVariation();
+    testOwnWaits();
+    testSpeedUnits();
     testCornerRadii();
     testConstantSpeed();
     testSmoothMotion();

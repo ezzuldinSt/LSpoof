@@ -97,13 +97,26 @@ FOUNDATION_EXPORT const CGFloat LSSpaceXL;  // 24
 FOUNDATION_EXPORT const CGFloat LSRadiusS;  // 12, fields and small controls
 FOUNDATION_EXPORT const CGFloat LSRadiusM;  // 24, cards and inset panels
 FOUNDATION_EXPORT const CGFloat LSRadiusL;  // 32, floating panels and sheets
-// YES when the OS offers the system Liquid Glass material (iOS 26 and later).
+// YES when the system Liquid Glass material can be used: from iOS 26, in apps with the new design.
 FOUNDATION_EXPORT BOOL LSLiquidGlassAvailable(void);
 // Floating material surface for controls and panels that sit over the map. Uses Liquid
 // Glass when available, otherwise a system blur material with a hairline edge (stronger with
 // Increase Contrast or Reduce Transparency, where the material turns opaque). Put content in
 // contentView. It clips, so it cannot cast a shadow: use LSGlassPanel for depth.
 FOUNDATION_EXPORT UIVisualEffectView *LSGlassView(CGFloat cornerRadius, BOOL interactive);
+// Rounds a view's layer and, from iOS 26, tells UIKit about it: Liquid Glass and the menus that
+// grow out of a control take their shape from there and are square without it.
+FOUNDATION_EXPORT void LSSetCornerRadius(UIView *view, CGFloat radius);
+// For a menu in a window that lets touches through to the app: while the menu is open, the window
+// comes in front of the app's own and a touch anywhere beside the menu closes it instead of
+// reaching the app.
+@interface LSMenuButton : UIButton
+@end
+// What takes those touches. The window's hitTest has to let it have them, and its sendEvent has to
+// pass each event on after handling it.
+@interface LSMenuCatcher : UIView
++ (void)window:(UIWindow *)window handledEvent:(UIEvent *)event;
+@end
 // Standard spring (about 0.4 s, no overshoot) and a livelier one for small confirmations.
 // Both respect Reduce Motion by running a short cross-fade-length animation instead.
 FOUNDATION_EXPORT void LSAnimate(dispatch_block_t animations, dispatch_block_t _Nullable completion);
@@ -191,6 +204,12 @@ FOUNDATION_EXPORT void LSHapticPinDrop(void);
 // The confirmation when a spot or route goes live.
 FOUNDATION_EXPORT void LSHapticApplied(void);
 
+// "8 min", "1 hr, 20 min", "45 sec": time left, rounded up so that a countdown never reads 0 while
+// something still moves; in full words when spoken. "—" when it is not known.
+FOUNDATION_EXPORT NSString *LSTimeLeftText(double seconds, BOOL spoken);
+// "0:29", "1:20:05": a wait that counts down.
+FOUNDATION_EXPORT NSString *LSCountdownText(double seconds);
+
 // Status capsule for the applied session: a symbol (or dot), the title and a soft tint.
 // Session titles from LSSessionTitle get their LSSessionSymbol automatically. The text uses
 // the label colour; the colour tints the symbol and background. Cheap to call at 4 Hz.
@@ -202,6 +221,9 @@ FOUNDATION_EXPORT void LSHapticApplied(void);
 @property (nonatomic) BOOL pulsesContinuously;
 - (void)setTitle:(NSString *)title color:(UIColor *)color active:(BOOL)active;
 - (void)setTitle:(NSString *)title symbol:(nullable NSString *)symbol color:(UIColor *)color active:(BOOL)active;
+// A wait beside the title, such as "0:29", or nil. It may change every second: only a new title
+// fades in and bumps the chip.
+@property (nonatomic, copy, nullable) NSString *countdown;
 // Title, symbol, colour and live pulse for an LSSessionMode value.
 - (void)setSessionMode:(NSInteger)mode;
 @end

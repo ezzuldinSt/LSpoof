@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import "LSPlaceVisit.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -7,17 +8,24 @@ NS_ASSUME_NONNULL_BEGIN
 // the instance variables are declared here (GNUstep's runtime needs it).
 //
 // Version 1:
-//   { "v": 1, "id": UUID, "name": text, "created": unix seconds, "path": "walking" | "driving",
+//   { "v": 1, "id": UUID, "name": text, "created": unix seconds, "path": "walking" | "driving" | "direct",
 //     "track": true (a recorded GPX, TCX or FIT track; optional),
-//     "places": [ { "name", "lat", "lon" } ],          From, up to 10 stops, To
+//     "places": [ { "name", "lat", "lon", "wait" (seconds, optional),       From, up to 10 stops, To
+//         "visit": what kind of place it is (optional, see LSPlaceVisit) } ],
 //     "geometry": {                                      optional for planned routes
 //         "coords": base64 of little-endian float64 latitude, longitude pairs,
 //         "times": base64 of little-endian float64 seconds from the start (optional),
 //         "stops": [ [meters along, seconds] ],          -1 seconds: a planned stop
-//         "eta": seconds, "start": unix seconds (optional) },
-//     "legs": [ { "path", "speedKmh" (optional), "end" (optional), "eta" } ],   optional, one per
-//         pair of places: how each leg is travelled. "end" is meters along the stored path.
-//     "playback": { "speedKmh", "recordedPace", "paceMultiplier", "smooth", "acceleration", "stopDwell" } }
+//         "eta": seconds, "start": unix seconds (optional),
+//         "road": limits, lights and tunnels along the path (optional, see LSRoadData),
+//         "manoeuvres": the parts driven at garages and drive-thrus (optional, see LSManoeuvreList),
+//         "trafficAt": unix seconds the legs' traffic was asked for (optional) },
+//     "legs": [ { "path", "speedKmh" (optional), "end" (optional), "eta", "traffic" (optional) } ],
+//         optional, one per pair of places: how each leg is travelled. "end" is meters along the
+//         stored path, "traffic" the seconds Apple Maps gave for it with the traffic of the time.
+//     "playback": { "speedKmh", "recordedPace", "paceMultiplier", "smooth", "acceleration", "stopDwell",
+//         "variation" (0 to 5, optional), "seed" (optional), and for driving, each optional:
+//         "limits", "limitFactor", "lights", "tunnels", "traffic" } }
 // Readers ignore keys they don't know, so later versions can add fields without breaking v1.
 FOUNDATION_EXPORT const NSInteger LSRouteArchiveVersion;
 FOUNDATION_EXPORT const NSUInteger LSRouteArchiveMaximumPoints;
@@ -29,12 +37,20 @@ FOUNDATION_EXPORT const NSUInteger LSRouteArchiveMaximumStops;
     NSString *_name;
     double _latitude;
     double _longitude;
+    double _wait;
+    LSPlaceVisit *_visit;
 }
 // nil for an unusable coordinate. A missing or empty name becomes "Map point".
 + (nullable instancetype)placeWithName:(nullable NSString *)name latitude:(double)latitude longitude:(double)longitude;
+// wait: seconds to stay at a stop, 0 to 3600, or NAN to wait as long as the route's stops do.
++ (nullable instancetype)placeWithName:(nullable NSString *)name latitude:(double)latitude longitude:(double)longitude wait:(double)wait;
++ (nullable instancetype)placeWithName:(nullable NSString *)name latitude:(double)latitude longitude:(double)longitude wait:(double)wait visit:(nullable LSPlaceVisit *)visit;
 - (NSString *)name;
 - (double)latitude;
 - (double)longitude;
+- (double)wait;
+// nil for an ordinary place.
+- (nullable LSPlaceVisit *)visit;
 @end
 
 // One leg (From to the first stop, stop to stop, the last stop to To): its own path type and,
@@ -45,15 +61,19 @@ FOUNDATION_EXPORT const NSUInteger LSRouteArchiveMaximumStops;
     double _speedKmh;
     double _end;
     double _expectedTravelTime;
+    double _trafficTime;
 }
-// "walking", "driving" or "transit"; another value from a later version is kept as it is.
+// "walking", "driving", "direct" (a straight or drawn line) or "transit"; another value from a later version is kept as it is.
 + (nullable instancetype)legWithPath:(NSString *)path speedKmh:(double)speedKmh end:(double)end expectedTravelTime:(double)eta;
++ (nullable instancetype)legWithPath:(NSString *)path speedKmh:(double)speedKmh end:(double)end expectedTravelTime:(double)eta trafficTime:(double)traffic;
 - (NSString *)path;
 // 1 to 500 km/h, or NAN to play the leg at the route speed.
 - (double)speedKmh;
 // Meters along the stored path where the leg ends, or NAN when unknown (no path).
 - (double)end;
 - (double)expectedTravelTime;
+// Seconds with the traffic there was, or NAN when it was never asked for.
+- (double)trafficTime;
 @end
 
 // How the route plays: the same values as LSPlaybackOptions, kept apart from UIKit and MapKit.
@@ -65,6 +85,14 @@ FOUNDATION_EXPORT const NSUInteger LSRouteArchiveMaximumStops;
     BOOL _smooth;
     NSInteger _acceleration;
     double _stopDwell;
+    NSInteger _variation;
+    NSUInteger _variationSeed;
+    BOOL _followsLimits;
+    double _limitFactor;
+    BOOL _stopsAtLights;
+    BOOL _losesSignal;
+    BOOL _followsTraffic;
+    BOOL _choosesRoads;
 }
 @property (nonatomic) double speedKmh;          // 1 to 500
 @property (nonatomic) BOOL recordedPace;
@@ -72,6 +100,14 @@ FOUNDATION_EXPORT const NSUInteger LSRouteArchiveMaximumStops;
 @property (nonatomic) BOOL smooth;
 @property (nonatomic) NSInteger acceleration;   // 0 gentle, 1 normal, 2 sporty
 @property (nonatomic) double stopDwell;         // seconds at each planned stop, 0 to 3600
+@property (nonatomic) NSInteger variation;      // 0 exact to 5 loose: how much the speed drifts
+@property (nonatomic) NSUInteger variationSeed; // the drift's pattern; 0 when none was picked yet
+@property (nonatomic) BOOL followsLimits;       // driving legs at the speed of the road
+@property (nonatomic) double limitFactor;       // times that speed, 0.5 to 1.5
+@property (nonatomic) BOOL stopsAtLights;       // and at stop signs and gates
+@property (nonatomic) BOOL losesSignal;         // no positions inside tunnels
+@property (nonatomic) BOOL followsTraffic;      // driving legs take as long as with the traffic
+@property (nonatomic) BOOL choosesRoads;        // NO in routes from before these four existed
 - (BOOL)isValid;
 - (NSDictionary *)dictionaryRepresentation;
 + (nullable instancetype)playbackFromDictionary:(nullable id)dictionary;
@@ -92,13 +128,16 @@ FOUNDATION_EXPORT const NSUInteger LSRouteArchiveMaximumStops;
     NSDate *_recordedStartDate;
     LSRoutePlayback *_playback;
     NSArray<LSArchivedLeg *> *_legs;
+    NSDictionary *_road;
+    NSArray *_manoeuvres;
+    NSDate *_trafficDate;
     double _cachedDistance;
 }
 @property (nonatomic, copy) NSString *identifier;
 @property (nonatomic, copy) NSString *name;
 @property (nonatomic, strong) NSDate *createdAt;
 @property (nonatomic, copy) NSArray<LSArchivedPlace *> *places;
-// "walking" or "driving": the kind of streets the route follows.
+// "walking", "driving" or "direct": the kind of streets the route follows, if any.
 @property (nonatomic, copy) NSString *path;
 @property (nonatomic) BOOL fromTrack;
 // Latitude, longitude pairs of host doubles (the CLLocationCoordinate2D layout), or nil.
@@ -112,6 +151,11 @@ FOUNDATION_EXPORT const NSUInteger LSRouteArchiveMaximumStops;
 @property (nonatomic, copy, nullable) LSRoutePlayback *playback;
 // Empty, or exactly one per pair of places.
 @property (nonatomic, copy) NSArray<LSArchivedLeg *> *legs;
+// LSRoadData's own dictionary, for the stored path. Kept as it is.
+@property (nonatomic, copy, nullable) NSDictionary *road;
+// The parts of the stored path driven at a garage or drive-thru, as LSManoeuvreList writes them.
+@property (nonatomic, copy, nullable) NSArray *manoeuvres;
+@property (nonatomic, strong, nullable) NSDate *trafficDate;
 
 // A new route with a fresh identifier and today's date.
 - (instancetype)init;

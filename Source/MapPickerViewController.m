@@ -1,11 +1,16 @@
 #import "MapPickerViewController+Private.h"
 #import "LocationSpoofer.h"
+#import "LSSteering.h"
 #import "PersistenceManager.h"
+#import "LSPlaceNames.h"
 #import "LSPlaceSearchController.h"
 #import "LSSettingsViewController.h"
 #import "LSCoordinateEntryController.h"
 #import "LSScheduler.h"
+#import "LSRecorder.h"
+#import "LSRoads.h"
 #import "LSScheduleViewController.h"
+#import "LSUnits.h"
 
 @implementation LSStartAnnotation @end
 @implementation LSDestinationAnnotation @end
@@ -60,12 +65,19 @@ static double LSApproximateDistance(CLLocationCoordinate2D a, CLLocationCoordina
     double east = (a.longitude - b.longitude) * 111320.0 * cos(a.latitude * M_PI / 180.0);
     return sqrt(north * north + east * east);
 }
-static NSString *LSPlacemarkName(CLPlacemark *placemark) {
-    NSString *name = placemark.name.length ? placemark.name : placemark.thoroughfare;
-    NSString *area = placemark.locality.length ? placemark.locality : placemark.administrativeArea;
-    if (!name.length) return area;
-    if (area.length && [name rangeOfString:area].location == NSNotFound) return [NSString stringWithFormat:@"%@, %@", name, area];
-    return name;
+static NSString *const kLSDragHint = @"Drag to edit, or use the search and coordinate buttons.";
+NSString *LSPlaceText(id<MKAnnotation> place) {
+    return LSIsPlaceholderName(place.subtitle) ? LSCoordinateText(place.coordinate) : place.subtitle;
+}
+// The app LSpoof runs in, by the name under its icon; nil when it has none that fits a button.
+static NSString *LSHostAppName(void) {
+    NSBundle *app = NSBundle.mainBundle;
+    for (NSString *key in @[@"CFBundleDisplayName", @"CFBundleName"]) {
+        NSString *name = [app objectForInfoDictionaryKey:key];
+        name = [name isKindOfClass:NSString.class] ? [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : nil;
+        if (name.length) return name.length <= 18 ? name : nil;
+    }
+    return nil;
 }
 // Round 44 pt glyph button for use inside a glass surface, which already supplies the material.
 static UIButton *LSPlainIconButton(NSString *symbol, NSString *label, UIColor *tint, UIColor *fill) {
@@ -460,6 +472,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
 @property (nonatomic, copy) NSString *appliedName;
 @property (nonatomic) CLLocationCoordinate2D appliedNameCoordinate;
 @property (nonatomic, copy) NSString *footerKey;
+@property (nonatomic, strong) UIButton *joystickButton;
 @property (nonatomic) NSInteger statusMode;
 @property (nonatomic) BOOL locationHintDone;
 @property (nonatomic) BOOL didInitialMapFit;
@@ -471,14 +484,15 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
 @property (nonatomic, strong) UIStackView *footerPrimaryRow;
 @property (nonatomic, weak) NSLayoutConstraint *scheduleButtonHeight;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, UIColor *> *puckColors;
-@property (nonatomic, copy) NSString *geocodedName;
 @property (nonatomic, strong) LSProgressCapsule *statusProgress;
-@property (nonatomic) NSInteger statusDetailKind;
+@property (nonatomic, strong) UIStackView *statusChipRow;
+@property (nonatomic) BOOL locationShown;          // The Location map was fitted once.
+@property (nonatomic) CLLocationCoordinate2D lookedAt; // In the middle of the free map when its tab was left.
+@property (nonatomic) NSTimeInterval appliedAt;    // System uptime of the last Apply.
 @property (nonatomic) BOOL footerShown;
 @property (nonatomic) BOOL scheduleDotShown;
 @property (nonatomic) NSInteger scheduleActiveState;
 @property (nonatomic, strong) LSMenuInteractionHandler *heldMenu;
-@property (nonatomic) CLLocationCoordinate2D geocodedCoordinate;
 @end
 
 @implementation MapPickerViewController
@@ -491,21 +505,16 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     self.defaultRenderers = [NSHashTable weakObjectsHashTable];
     self.puckColors = [NSMutableDictionary dictionary];
     self.scheduleActiveState = -1;
-    self.geocodedCoordinate = kCLLocationCoordinate2DInvalid;
     self.locationHintDone = [[[NSUserDefaults alloc] initWithSuiteName:kLSDefaultsSuite] boolForKey:kLSLocationHintKey];
     self.selectedCoordinate = kCLLocationCoordinate2DInvalid;
     self.selectedName = @"Selected location";
+    self.lookedAt = kCLLocationCoordinate2DInvalid;
     self.tab = LSPickerTabLocation;
     self.previousMode = LSSessionController.shared.snapshot.mode;
     PersistenceManager *store = PersistenceManager.shared;
-    if (store.hasStoredCoordinate) {
-        self.selectedCoordinate = store.spoofCoordinate;
-        self.hasSelection = YES;
-        // The spot's own name (a saved place or a recent), so the card and the header agree.
-        NSString *known = [self appliedPlaceName];
-        BOOL named = known.length && ![known isEqualToString:@"Applied location"];
-        self.selectedName = named ? known : (store.isSpoofingEnabled ? @"Applied location" : @"Last selection");
-    }
+    // While a route plays, the stored spot is only where it is passing: nothing to preview.
+    BOOL passing = self.previousMode == LSSessionModeMoving || self.previousMode == LSSessionModePaused;
+    if (store.hasStoredCoordinate && !passing) [self selectStoredSpot];
     [self buildInterface];
     [self restoreRoute];
     [self updateWorkspace];
@@ -517,6 +526,8 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(sceneDeactivated:) name:UISceneWillDeactivateNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(sceneActivated:) name:UISceneDidActivateNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(scheduleChanged:) name:LSSchedulerDidChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(recorderChanged:) name:LSRecorderDidChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(roadsChanged:) name:LSRoadsDidChangeNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(differentiateWithoutColorChanged:) name:UIAccessibilityShouldDifferentiateWithoutColorDidChangeNotification object:nil];
     [self updateScheduleBanner];
 }
@@ -530,8 +541,18 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     [super viewDidAppear:animated];
     [self performInitialMapFit];
     [self refreshSession];
+    [self nameSelection];
     [self updateRealLocation];
     [self showScheduleNotice];
+    [self updateRecordCard];
+    // Stopped from the floating button: the name comes next.
+    if (LSRecorder.shared.wantsFinishing) {
+        [self showTab:LSPickerTabRoute animated:NO];
+        [self finishRecording];
+    } else if (LSRecorder.shared.startFailure) {
+        [self showMessage:LSRecorder.shared.startFailure symbol:@"exclamationmark.triangle.fill"];
+        LSRecorder.shared.startFailure = nil;
+    }
 }
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
@@ -587,6 +608,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     (void)note;
     if (!self.closed && self.view.window) { [self refreshSession]; [self updateRealLocation]; [self updateScheduleBanner]; [self showScheduleNotice]; }
 }
+- (void)recorderChanged:(NSNotification *)note { (void)note; if (!self.closed) [self updateRecordCard]; }
 - (void)sceneDeactivated:(NSNotification *)note { if (note.object == self.view.window.windowScene) [self backgrounded:note]; }
 - (void)sceneActivated:(NSNotification *)note { if (note.object == self.view.window.windowScene) [self activated:note]; }
 - (void)contentSizeChanged:(NSNotification *)note {
@@ -610,7 +632,6 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     self.brandLabel.numberOfLines = large ? 0 : 1;
     [self applyStatusLineLayout];
     self.appliedLabel.numberOfLines = large ? 0 : 1;
-    self.appliedLabel.adjustsFontSizeToFitWidth = !large;
     self.placeLabel.numberOfLines = large ? 0 : 3;
     // The schedule button gets its word back and its own full-width row, so Apply keeps its width.
     UIStackView *row = self.footerPrimaryRow;
@@ -632,7 +653,8 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
 
 - (UIView *)buildChrome {
     // What is happening now leads: status capsule and the applied place in large type. A playing
-    // route adds its progress line and bar. No branding competes with it.
+    // route adds the time left beside the capsule and its progress in the gap above the tabs, so
+    // the header keeps its height and the tabs never move under a finger. No branding competes.
     self.statusChip = [[LSStatusChip alloc] init];
     [self.statusChip setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [self.statusChip setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
@@ -643,9 +665,11 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     self.appliedLabel.font = LSNumberFont(UIFontTextStyleFootnote, UIFontWeightMedium, 22);
     self.appliedLabel.textColor = UIColor.secondaryLabelColor;
     self.appliedLabel.numberOfLines = 1;
-    self.appliedLabel.adjustsFontSizeToFitWidth = YES;
-    self.appliedLabel.minimumScaleFactor = 0.75;
     self.appliedLabel.hidden = YES;
+    // It takes what the chip leaves and is cut short first. Equal priorities, or a font that
+    // shrinks to fit, would give Auto Layout two answers to alternate between.
+    [self.appliedLabel setContentHuggingPriority:UILayoutPriorityDefaultLow - 1 forAxis:UILayoutConstraintAxisHorizontal];
+    [self.appliedLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     // The held spot's name copies its coordinates with a long press (VoiceOver: a custom action).
     self.heldMenu = [[LSMenuInteractionHandler alloc] init];
     __weak typeof(self) weakSelf = self;
@@ -664,13 +688,15 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     [self.brandLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     // Beside the chip in the landscape side panel, the name takes the spare width, not the chip.
     [self.brandLabel setContentHuggingPriority:UILayoutPriorityDefaultLow - 1 forAxis:UILayoutConstraintAxisHorizontal];
-    // Capsule above the name; side by side in the landscape side panel (applyStatusLineLayout).
-    self.statusLine = [[UIStackView alloc] initWithArrangedSubviews:@[self.statusChip, self.brandLabel]];
+    self.statusChipRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.statusChip, self.appliedLabel]];
+    self.statusChipRow.alignment = UIStackViewAlignmentCenter;
+    self.statusChipRow.spacing = 8;
+    // Capsule above the name.
+    self.statusLine = [[UIStackView alloc] initWithArrangedSubviews:@[self.statusChipRow, self.brandLabel]];
     self.statusLine.axis = UILayoutConstraintAxisVertical;
     self.statusLine.alignment = UIStackViewAlignmentLeading;
     self.statusLine.spacing = 6;
-    self.statusStack = LSStack(@[self.statusLine, self.appliedLabel, self.statusProgress], 2);
-    [self.statusStack setCustomSpacing:6 afterView:self.appliedLabel];
+    self.statusStack = LSStack(@[self.statusLine], 0);
     self.statusStack.isAccessibilityElement = YES;
     [self.statusStack setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     [self.statusStack setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
@@ -693,6 +719,12 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     [self.tabs.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
     [self.tabs addTarget:self action:@selector(tabChanged) forControlEvents:UIControlEventValueChanged];
     UIStackView *stack = LSStack(@[header, self.tabs], 12);
+    [stack addSubview:self.statusProgress];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.statusProgress.leadingAnchor constraintEqualToAnchor:stack.leadingAnchor constant:2],
+        [self.statusProgress.trailingAnchor constraintEqualToAnchor:stack.trailingAnchor constant:-2],
+        [self.statusProgress.bottomAnchor constraintEqualToAnchor:self.tabs.topAnchor constant:-4]
+    ]];
     UIView *chrome = LSGlassPanel(stack, LSRadiusL, 14);
     chrome.translatesAutoresizingMaskIntoConstraints = NO;
     self.chromeView = chrome;
@@ -840,10 +872,11 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
 }
 - (void)applyStatusLineLayout {
     BOOL large = UIContentSizeCategoryIsAccessibilityCategory(self.traitCollection.preferredContentSizeCategory);
-    BOOL inlined = self.sideLayout && !large;
-    self.statusLine.axis = inlined ? UILayoutConstraintAxisHorizontal : UILayoutConstraintAxisVertical;
-    self.statusLine.alignment = inlined ? UIStackViewAlignmentCenter : UIStackViewAlignmentLeading;
-    self.statusLine.spacing = inlined ? 8 : 6;
+    // Closer together in the landscape side panel, where height is short. On one line with the
+    // capsule the name was cut to its first word.
+    self.statusLine.spacing = self.sideLayout ? 2 : 6;
+    self.statusChipRow.axis = large ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
+    self.statusChipRow.alignment = large ? UIStackViewAlignmentLeading : UIStackViewAlignmentCenter;
 }
 - (void)buildFooter {
     self.primaryButton = LSButton(@"Apply location", @"checkmark.circle.fill", YES);
@@ -862,7 +895,10 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     [self.offButton addTarget:self action:@selector(turnOff) forControlEvents:UIControlEventTouchUpInside];
     // Footer buttons keep the system capsule shape (Liquid Glass buttons are capsules); the
     // footer's corner is the 26 pt capsule radius plus its 12 pt inset, so the shapes nest.
-    self.playbackRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.holdButton, self.offButton]];
+    self.joystickButton = LSButton(@"Joystick", @"gamecontroller.fill", NO);
+    self.joystickButton.accessibilityHint = @"Closes LSpoof and shows a stick that moves the location by hand.";
+    [self.joystickButton addTarget:self action:@selector(openJoystick) forControlEvents:UIControlEventTouchUpInside];
+    self.playbackRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.holdButton, self.joystickButton, self.offButton]];
     self.playbackRow.distribution = UIStackViewDistributionFillEqually;
     self.playbackRow.spacing = 10;
     self.scheduleButton = LSPlainIconButton(@"clock", @"Schedule", LSAccentTextColor(), UIColor.tertiarySystemFillColor);
@@ -1228,6 +1264,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     if (self.routeStops.count) [self.mapView addAnnotations:self.routeStops];
     if (self.routePolyline) [self.mapView addOverlay:self.routePolyline];
     if (self.radiusCircle) [self.mapView addOverlay:self.radiusCircle];
+    [self refreshDrawing];
     if (savedRegion) [self.mapView setRegion:*savedRegion animated:NO];
     else if (self.hasSelection) [self.mapView setRegion:MKCoordinateRegionMakeWithDistance(self.selectedCoordinate, 2000, 2000) animated:NO];
     [self installCompass];
@@ -1292,11 +1329,17 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     if (MKMapRectIsNull(rect)) return;
     BOOL motion = animated && LSMapAnimationsEnabled();
     CGSize size = self.mapView.bounds.size;
-    UIEdgeInsets padding = [self mapObscuredInsets];
-    padding.top += 28; padding.bottom += 28; padding.left += 24;
-    padding.right += 24 + (self.mapControls.hidden ? 0 : CGRectGetWidth(self.mapControls.bounds));
+    // MapKit adds this padding to the map's own margins, which already keep clear of the header and
+    // the card: counting those twice put a spot half under the header.
+    UIEdgeInsets covered = [self mapObscuredInsets], own = self.mapView.layoutMargins;
+    // A route has a marker at each end, standing above its point.
+    CGFloat spare = self.tab == LSPickerTabRoute ? 12 : 0;
+    UIEdgeInsets padding = UIEdgeInsetsMake(MAX(0, covered.top - own.top) + 28 + spare, MAX(0, covered.left - own.left) + 24 + spare,
+                                            MAX(0, covered.bottom - own.bottom) + 28 + spare, MAX(0, covered.right - own.right) + 24 + spare);
+    padding.right += self.mapControls.hidden ? 0 : CGRectGetWidth(self.mapControls.bounds);
     // A tiny map (landscape, huge text) cannot take the full padding; MapKit would zoom out to the world.
-    if (size.width < 1 || padding.left + padding.right > size.width - 60 || padding.top + padding.bottom > size.height - 60) padding = UIEdgeInsetsMake(24, 24, 24, 24);
+    CGFloat across = own.left + own.right + padding.left + padding.right, down = own.top + own.bottom + padding.top + padding.bottom;
+    if (size.width < 1 || across > size.width - 60 || down > size.height - 60) padding = UIEdgeInsetsMake(24, 24, 24, 24);
     [self.mapView setVisibleMapRect:rect edgePadding:padding animated:motion];
 }
 - (void)focusMapOnCoordinate:(CLLocationCoordinate2D)coordinate meters:(double)meters animated:(BOOL)animated {
@@ -1310,22 +1353,37 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     [self focusMapOnRect:MKMapRectMake(point.x - span / 2, point.y - span / 2, span, span) animated:animated];
 }
 // Moves the map so coordinate sits in the middle of the uncovered area, keeping the zoom.
-- (void)centerMapOn:(CLLocationCoordinate2D)coordinate animated:(BOOL)animated {
+// The card grows when it gets its first spot, and rises when that is applied: a pin just above it
+// moves up along with it.
+- (void)keepPinInSight {
+    [self.view layoutIfNeeded];
     CGRect bounds = self.mapView.bounds;
-    CGRect visible = UIEdgeInsetsInsetRect(bounds, [self mapObscuredInsets]);
-    CLLocationCoordinate2D center = coordinate;
-    if (!CGRectIsEmpty(visible)) {
-        CGPoint point = [self.mapView convertCoordinate:coordinate toPointToView:self.mapView];
-        CGPoint shifted = CGPointMake(point.x + CGRectGetMidX(bounds) - CGRectGetMidX(visible), point.y + CGRectGetMidY(bounds) - CGRectGetMidY(visible));
-        CLLocationCoordinate2D converted = [self.mapView convertPoint:shifted toCoordinateFromView:self.mapView];
-        if (CLLocationCoordinate2DIsValid(converted)) center = converted;
-    }
-    [self.mapView setCenterCoordinate:center animated:animated && LSMapAnimationsEnabled()];
+    CGFloat limit = CGRectGetMaxY(UIEdgeInsetsInsetRect(bounds, [self mapObscuredInsets])) - 12;
+    CGPoint point = [self.mapView convertCoordinate:self.selectedCoordinate toPointToView:self.mapView];
+    if (self.mapContainer.isHidden || point.y <= limit) return;
+    [self moveMapPoint:point to:CGPointMake(point.x, limit) animated:YES];
+}
+// Measured from where the map's own center is on the screen, which depends on its margins.
+- (void)moveMapPoint:(CGPoint)point to:(CGPoint)target animated:(BOOL)animated {
+    CGPoint center = [self.mapView convertCoordinate:self.mapView.centerCoordinate toPointToView:self.mapView];
+    CGPoint moved = CGPointMake(center.x + point.x - target.x, center.y + point.y - target.y);
+    CLLocationCoordinate2D coordinate = [self.mapView convertPoint:moved toCoordinateFromView:self.mapView];
+    if (CLLocationCoordinate2DIsValid(coordinate)) [self.mapView setCenterCoordinate:coordinate animated:animated && LSMapAnimationsEnabled()];
+}
+- (CGPoint)middleOfFreeMap {
+    CGRect visible = UIEdgeInsetsInsetRect(self.mapView.bounds, [self mapObscuredInsets]);
+    if (CGRectIsEmpty(visible)) visible = self.mapView.bounds;
+    return CGPointMake(CGRectGetMidX(visible), CGRectGetMidY(visible));
+}
+- (void)centerMapOn:(CLLocationCoordinate2D)coordinate animated:(BOOL)animated {
+    CGPoint point = [self.mapView convertCoordinate:coordinate toPointToView:self.mapView];
+    [self moveMapPoint:point to:[self middleOfFreeMap] animated:animated];
 }
 - (void)performInitialMapFit {
     if (self.didInitialMapFit || self.tab == LSPickerTabSaved) return;
     if (CGRectGetWidth(self.mapView.bounds) < 1 || CGRectGetHeight(self.mapVisibleGuide.layoutFrame) < 1) return;
     self.didInitialMapFit = YES;
+    self.locationShown = self.tab == LSPickerTabLocation;
     CLLocation *applied = LSSessionController.shared.snapshot.location;
     if (self.tab == LSPickerTabRoute && self.routePolyline) [self focusMapOnRect:self.routePolyline.boundingMapRect animated:NO];
     else if (self.hasSelection) [self focusMapOnCoordinate:self.selectedCoordinate meters:2000 animated:NO];
@@ -1409,6 +1467,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     LSHapticPinDrop();
     [self setSelection:coordinate name:@"Dropped pin"];
     [self popPin];
+    [self keepPinInSight];
     [self finishLocationHint];
     __weak typeof(self) weakSelf = self;
     // A held pin is saved once it has a street name (or after a short wait without one).
@@ -1448,8 +1507,9 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
         if (then && self && !self.closed && self.selectionRevision == revision) then();
     };
     // Nudging a pin a few doors along keeps the name just looked up, without another lookup.
-    if (self.geocodedName.length && CLLocationCoordinate2DIsValid(self.geocodedCoordinate) && LSApproximateDistance(self.geocodedCoordinate, coordinate) < 25) {
-        self.selectedName = self.geocodedName;
+    NSString *known = [LSPlaceNames.shared nameNear:coordinate];
+    if (known.length) {
+        self.selectedName = known;
         if (self.tab == LSPickerTabLocation) [self renderSelectedLocation];
         dispatch_async(dispatch_get_main_queue(), handOff);
         return;
@@ -1458,11 +1518,9 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     CLLocation *location = [[CLLocation alloc] initWithLatitude:coordinate.latitude longitude:coordinate.longitude];
     [self.geocoder reverseGeocodeLocation:location completionHandler:^(NSArray<CLPlacemark *> *placemarks, NSError *error) {
         typeof(self) self = weakSelf;
-        if (self && !self.closed && !error && self.selectionRevision == revision) {
-            NSString *name = LSPlacemarkName(placemarks.firstObject);
+        NSString *name = error ? nil : [LSPlaceNames.shared rememberPlacemark:placemarks.firstObject at:coordinate];
+        if (self && !self.closed && self.selectionRevision == revision) {
             if (name.length) {
-                self.geocodedName = name;
-                self.geocodedCoordinate = coordinate;
                 self.selectedName = name;
                 if (self.tab == LSPickerTabLocation) [self renderSelectedLocation];
                 LSAnnounce(name);
@@ -1472,7 +1530,47 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     }];
     if (then) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), handOff);
 }
+- (void)selectStoredSpot {
+    PersistenceManager *store = PersistenceManager.shared;
+    self.selectedCoordinate = store.spoofCoordinate;
+    self.hasSelection = YES;
+    // The spot's own name, so the card and the header agree.
+    self.selectedName = LSKnownPlaceName(self.selectedCoordinate) ?: (store.isSpoofingEnabled ? @"Applied location" : @"Last selection");
+}
+// The spot that was applied is only where the route set off, no preview anyone chose; and a route
+// that stopped or arrived leaves a spot to show. As when the picker opens in either state.
+- (void)followSelectionFrom:(LSSessionMode)previous to:(LSSessionMode)mode {
+    BOOL plays = mode == LSSessionModeMoving || mode == LSSessionModePaused;
+    if (plays && previous == LSSessionModeStatic && self.hasSelection && self.placeApplied) {
+        self.hasSelection = NO;
+        // The Coordinates screen then starts empty, not at the spot from before.
+        self.selectedCoordinate = kCLLocationCoordinate2DInvalid;
+        if (self.pin) [self.mapView removeAnnotation:self.pin];
+        self.pin = nil;
+        if (self.tab == LSPickerTabLocation) [self renderEmptyPlace];
+        [self updateRadiusPreview];
+    } else if (mode == LSSessionModeStatic && !self.hasSelection && PersistenceManager.shared.hasStoredCoordinate) {
+        [self selectStoredSpot];
+        if (self.tab == LSPickerTabLocation) [self renderSelectedLocation];
+        [self nameSelection];
+    }
+}
+// The selected spot gets its street's name when it came without one, such as where a route was stopped.
+- (void)nameSelection {
+    if (!self.hasSelection || !LSIsPlaceholderName(self.selectedName)) return;
+    CLLocationCoordinate2D coordinate = self.selectedCoordinate;
+    __weak typeof(self) weakSelf = self;
+    [LSPlaceNames.shared lookUp:coordinate completion:^(BOOL found) {
+        typeof(self) self = weakSelf;
+        if (!self || self.closed || !found || !LSIsPlaceholderName(self.selectedName) || LSApproximateDistance(self.selectedCoordinate, coordinate) > 1) return;
+        self.selectedName = LSKnownPlaceName(coordinate) ?: self.selectedName;
+        if (self.tab == LSPickerTabLocation) [self renderSelectedLocation];
+    }];
+}
 - (void)assignMapEndpoint:(CLLocationCoordinate2D)coordinate {
+    if (self.isDrawingPath) { [self addDrawnPoint:coordinate]; return; }
+    // A stray tap must not turn the route that plays into a new draft.
+    if (self.routeFolded) { [self showMessage:@"Tap Edit route to change this route." symbol:@"pencil"]; return; }
     LSEndpoint endpoint = self.endpoint;
     [self assignEndpoint:endpoint coordinate:coordinate name:@"Map point"];
     // Tapping From and then To is the common flow; without this every tap kept moving From.
@@ -1490,6 +1588,8 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     self.hasSelection = YES;
     self.selectedName = name.length ? name : @"Selected location";
     [self renderSelectedLocation];
+    // A dropped pin is named by the drop itself.
+    if (![name isEqualToString:@"Dropped pin"]) [self nameSelection];
 }
 - (void)renderSelectedLocation {
     CLLocationCoordinate2D coordinate = self.selectedCoordinate;
@@ -1592,7 +1692,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     [self updateRadiusPreview];
     self.footerKey = nil;
     [self updateFooter];
-    // The header shows held coordinates only off the Location tab.
+    // The header shows a playing route's numbers only off the Route tab.
     [self updateStatusForSnapshot:LSSessionController.shared.snapshot];
     if (saved) self.savedHeaderDirty = YES;
     [self.view setNeedsLayout];
@@ -1616,10 +1716,24 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
 - (void)updateMapHint {
     BOOL location = self.tab == LSPickerTabLocation;
     // Route always shows what the next tap sets; Location teaches once and then gets out of the way.
-    BOOL show = self.tab == LSPickerTabRoute || (location && !self.locationHintDone);
+    // While a path is drawn, the drawing bar takes its place.
+    // Over a route that plays, a tap sets nothing.
+    BOOL show = (self.tab == LSPickerTabRoute && !self.isDrawingPath && !self.routeFolded) || (location && !self.locationHintDone);
     if (location && ![self.mapHintLabel.text isEqualToString:kLSLocationHint]) self.mapHintLabel.text = kLSLocationHint;
     self.mapHintView.hidden = !show;
     if (show) { self.mapHintView.alpha = 1; self.mapHintView.transform = CGAffineTransformIdentity; }
+}
+- (void)routeFoldChanged {
+    [self updateMapHint];
+    for (id<MKAnnotation> annotation in self.mapView.annotations) {
+        if (![self isRouteMarker:annotation]) continue;
+        MKAnnotationView *view = [self.mapView viewForAnnotation:annotation];
+        view.draggable = !self.routeFolded;
+        view.accessibilityHint = view.draggable ? kLSDragHint : nil;
+    }
+}
+- (BOOL)isRouteMarker:(id<MKAnnotation>)annotation {
+    return [annotation isKindOfClass:LSStartAnnotation.class] || [annotation isKindOfClass:LSDestinationAnnotation.class] || [annotation isKindOfClass:LSStopAnnotation.class];
 }
 - (void)finishLocationHint {
     if (self.locationHintDone) return;
@@ -1642,6 +1756,9 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     if (tab < LSPickerTabLocation || tab > LSPickerTabSaved) return;
     LSPickerTab previous = self.tab;
     self.selectionRevision++;
+    BOOL mapSeen = tab != previous && self.didInitialMapFit && !self.mapContainer.isHidden;
+    if (mapSeen) self.lookedAt = [self.mapView convertPoint:[self middleOfFreeMap] toCoordinateFromView:self.mapView];
+    if (tab != self.tab) [self finishDrawing];
     [self cancelDirections];
     self.tab = tab;
     if (self.tabs.selectedSegmentIndex != tab) self.tabs.selectedSegmentIndex = tab;
@@ -1650,6 +1767,29 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     [self.scroll setContentOffset:CGPointZero animated:NO];
     [self.sideScroll setContentOffset:CGPointZero animated:NO];
     [self revealWorkspaceFrom:animated ? previous : tab];
+    if (tab != previous) [self keepLookingAtSamePlace];
+    if (tab == LSPickerTabLocation && !self.locationShown) [self showSelectionClearOfCard];
+}
+// The map has another size on each tab; what was in the middle of its free part stays there.
+- (void)keepLookingAtSamePlace {
+    if (!self.didInitialMapFit || self.mapContainer.isHidden || !CLLocationCoordinate2DIsValid(self.lookedAt)) return;
+    [self.view layoutIfNeeded];
+    [self centerMapOn:self.lookedAt animated:NO];
+}
+// The picker can open on Route, which fits the map to the route. The first look at Location then
+// brings its pin into the part of the map that the place card leaves free.
+- (void)showSelectionClearOfCard {
+    [self.view layoutIfNeeded];
+    CGRect visible = UIEdgeInsetsInsetRect(self.mapView.bounds, [self mapObscuredInsets]);
+    // The marker stands above its point.
+    CGRect clear = UIEdgeInsetsInsetRect(visible, UIEdgeInsetsMake(56, 28, 16, 28));
+    if (self.mapContainer.isHidden || CGRectIsEmpty(clear)) return;
+    self.locationShown = YES;
+    CLLocation *applied = LSSessionController.shared.snapshot.location;
+    if (!self.hasSelection && !applied) return;
+    CLLocationCoordinate2D coordinate = self.hasSelection ? self.selectedCoordinate : applied.coordinate;
+    CGPoint point = [self.mapView convertCoordinate:coordinate toPointToView:self.mapView];
+    if (!CGRectContainsPoint(clear, point)) [self centerMapOn:coordinate animated:NO];
 }
 - (void)revealWorkspaceFrom:(LSPickerTab)previous {
     UIView *first = self.tab == LSPickerTabSaved ? self.savedTable : (self.tab == LSPickerTabRoute ? self.routeEndpointsPanel : self.locationIntro);
@@ -1689,7 +1829,6 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
 - (void)refreshSession {
     LSSessionSnapshot *snapshot = LSSessionController.shared.snapshot;
     LSSessionMode mode = snapshot.mode;
-    [self.statusChip setSessionMode:mode];
     [self updateStatusForSnapshot:snapshot];
     if (snapshot.location) {
         BOOL added = !self.appliedPin;
@@ -1704,7 +1843,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
             if (![puck.accessibilityLabel isEqualToString:label]) puck.accessibilityLabel = label;
         }
         // Keep the moving point in the uncovered part of the map while watching a route play.
-        if (mode == LSSessionModeMoving && self.tab == LSPickerTabRoute && !self.mapContainer.isHidden) {
+        if (mode == LSSessionModeMoving && self.tab == LSPickerTabRoute && !self.mapContainer.isHidden && !self.isDrawingPath) {
             CGRect visible = UIEdgeInsetsInsetRect(self.mapView.bounds, [self mapObscuredInsets]);
             CGRect comfortable = CGRectInset(visible, visible.size.width * 0.1, visible.size.height * 0.1);
             CGPoint point = [self.mapView convertCoordinate:snapshot.location.coordinate toPointToView:self.mapView];
@@ -1715,6 +1854,8 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     }
     if (self.previousMode != mode) {
         LSAnnounce(LSSessionTitle(mode));
+        // By hand it starts and stops all the time.
+        if (!snapshot.steered) [self followSelectionFrom:self.previousMode to:mode];
         self.previousMode = mode;
     }
     [self updatePlaceStatus];
@@ -1725,54 +1866,55 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     LSSessionMode mode = snapshot.mode;
     CLLocation *location = snapshot.location;
     BOOL playing = location && (mode == LSSessionModeMoving || mode == LSSessionModePaused);
-    NSString *title, *detail = nil, *spoken;
-    double progress = 0;
+    LSRouteSimulator *engine = LSRouteSimulator.shared;
+    NSString *title, *left = nil, *spoken, *state = LSSessionTitle(mode), *symbol = LSSessionSymbol(mode);
+    UIColor *color = LSSessionColor(mode);
+    BOOL heldUp = NO;
+    double progress = 0, wait = NAN;
     if (mode == LSSessionModeOff || !location) {
         title = @"Nothing applied";
         spoken = @"Your app sees its real location";
     } else if (mode == LSSessionModeStatic) {
         title = [self appliedPlaceName];
         // The held spot, not the wandering sample, so the line stays calm.
-        // Coordinates stay out of the header: the place card and the Saved rows show them, and
-        // a long press on the name copies them.
+        // Coordinates stay out of the header where the spot has a name: the place card and the Saved
+        // rows show them, and a long press on the name copies them.
         PersistenceManager *store = PersistenceManager.shared;
         NSString *coordinates = LSCoordinateText(store.hasStoredCoordinate ? store.spoofCoordinate : location.coordinate);
         spoken = [NSString stringWithFormat:@"Coordinates %@", coordinates];
     } else {
-        LSRouteSimulator *engine = LSRouteSimulator.shared;
         double total = engine.totalDistance;
         progress = total > 0 ? MIN(1, engine.distanceCovered / total) : 0;
-        NSString *name = LSSessionController.shared.retainedRoute.name;
-        title = name.length ? name : @"Route";
-        detail = [NSString stringWithFormat:@"%@ done", [self percentText:floor(progress * 100) / 100]];
-        if (total > 0) detail = [detail stringByAppendingFormat:@" · %@ to go", [self distanceText:MAX(0, total - engine.distanceCovered)]];
-        spoken = detail;
+        title = LSSessionController.shared.retainedRoute.title ?: @"Route";
+        // The same words as on the floating button. The card on the Route tab has the numbers.
+        state = LSPlaybackState(engine, &symbol, &heldUp, &wait);
+        if (heldUp) color = LSWarningColor();
+        NSTimeInterval rest = engine.remainingTimeEstimate;
+        left = isfinite(rest) ? [NSString stringWithFormat:@"%@ left", LSTimeLeftText(rest, NO)]
+                              : [NSString stringWithFormat:@"%@ to go", LSDistanceText(total - engine.distanceCovered, NO)];
+        spoken = [NSString stringWithFormat:@"%@ done", [self percentText:floor(progress * 100) / 100]];
+        if (isfinite(rest)) spoken = [spoken stringByAppendingFormat:@", %@ left", LSTimeLeftText(rest, YES)];
+        if (total > 0) spoken = [spoken stringByAppendingFormat:@", %@ to go", LSDistanceText(total - engine.distanceCovered, YES)];
     }
     BOOL animated = self.view.window != nil;
+    [self.statusChip setTitle:state symbol:symbol color:color active:mode == LSSessionModeMoving && !heldUp];
+    self.statusChip.countdown = isfinite(wait) ? LSCountdownText(wait) : nil;
     if (mode != self.statusMode) {
         self.statusMode = mode;
         self.statusStack.accessibilityCustomActions = [self statusActionsForMode:mode];
         self.statusStack.accessibilityTraits = mode == LSSessionModeMoving ? UIAccessibilityTraitUpdatesFrequently : UIAccessibilityTraitNone;
-        self.statusProgress.fillColor = LSSessionColor(mode);
     }
-    // 0: no line, 1: route progress (rounded digits).
-    NSInteger kind = detail ? 1 : 0;
-    if (kind != self.statusDetailKind) {
-        self.statusDetailKind = kind;
-        if (kind) self.appliedLabel.text = detail;
-        LSSetHidden(self.appliedLabel, kind == 0, animated);
-        [self.view setNeedsLayout];
-    }
-    if (self.statusProgress.hidden == playing) {
+    BOOL numbers = playing && self.tab != LSPickerTabRoute;
+    if (numbers && ![self.appliedLabel.text isEqualToString:left]) self.appliedLabel.text = left;
+    LSSetHidden(self.appliedLabel, !numbers, animated);
+    if (numbers) {
+        if (![self.statusProgress.fillColor isEqual:color]) self.statusProgress.fillColor = color;
         // Starts from where the route is, not with a sweep from zero.
-        if (playing) [self.statusProgress setProgress:progress animated:NO];
-        LSSetHidden(self.statusProgress, !playing, animated);
-        [self.view setNeedsLayout];
+        [self.statusProgress setProgress:progress animated:!self.statusProgress.hidden];
     }
-    if (playing) [self.statusProgress setProgress:progress animated:YES];
+    LSSetHidden(self.statusProgress, !numbers, animated);
     if (![self.brandLabel.text isEqualToString:title]) self.brandLabel.text = title;
-    if (detail && ![self.appliedLabel.text isEqualToString:detail]) self.appliedLabel.text = detail;
-    NSString *label = [NSString stringWithFormat:@"Status: %@. %@", LSSessionTitle(mode), title];
+    NSString *label = [NSString stringWithFormat:@"Status: %@. %@", state, title];
     if (![self.statusStack.accessibilityLabel isEqualToString:label]) self.statusStack.accessibilityLabel = label;
     if (![self.statusStack.accessibilityValue isEqualToString:spoken]) self.statusStack.accessibilityValue = spoken;
 }
@@ -1786,33 +1928,26 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     });
     return [formatter stringFromNumber:@(fraction)] ?: @"";
 }
-- (NSString *)distanceText:(CLLocationDistance)meters {
-    static MKDistanceFormatter *formatter;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        formatter = [[MKDistanceFormatter alloc] init];
-        formatter.unitStyle = MKDistanceFormatterUnitStyleAbbreviated;
-    });
-    return [formatter stringFromDistance:meters];
-}
 - (NSString *)appliedPlaceName {
     PersistenceManager *store = PersistenceManager.shared;
     if (!store.hasStoredCoordinate) return @"Applied location";
     CLLocationCoordinate2D base = store.spoofCoordinate;
     if (self.appliedName && fabs(base.latitude - self.appliedNameCoordinate.latitude) < 1e-7 && fabs(base.longitude - self.appliedNameCoordinate.longitude) < 1e-7) return self.appliedName;
-    // Cached per spot: this runs on every refresh and the recents list is read from disk.
-    NSString *name = [BookmarksManager.shared bookmarkNearCoordinate:base].name;
-    if (!name.length) {
-        for (NSDictionary *entry in store.recentLocations) {
-            if (![entry isKindOfClass:NSDictionary.class]) continue;
-            double latitude = [entry[@"LSRecentLat"] doubleValue], longitude = [entry[@"LSRecentLon"] doubleValue];
-            if (fabs(latitude - base.latitude) < 1e-6 && fabs(longitude - base.longitude) < 1e-6) { name = entry[@"LSRecentName"]; break; }
-        }
-    }
-    if (![name isKindOfClass:NSString.class] || !name.length) name = @"Applied location";
-    self.appliedName = name;
+    // Cached per spot: this runs on every refresh and the recents list is read from disk. Without a
+    // name its coordinates stand in, until Apple's answer is there.
+    NSString *name = LSKnownPlaceName(base);
+    self.appliedName = name ?: LSCoordinateText(base);
     self.appliedNameCoordinate = base;
-    return name;
+    if (!name) {
+        __weak typeof(self) weakSelf = self;
+        [LSPlaceNames.shared lookUp:base completion:^(BOOL found) {
+            typeof(self) self = weakSelf;
+            if (!self || self.closed || !found) return;
+            self.appliedName = nil;
+            [self refreshSession];
+        }];
+    }
+    return self.appliedName;
 }
 - (NSArray<UIAccessibilityCustomAction *> *)statusActionsForMode:(LSSessionMode)mode {
     if (mode == LSSessionModeOff) return @[];
@@ -1899,8 +2034,9 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
         title = replay ? @"Replay route" : (mode == LSSessionModeOff ? @"Start route" : @"Replace with this route");
         symbol = replay ? @"arrow.counterclockwise" : (mode == LSSessionModeOff ? @"play.fill" : @"arrow.triangle.2.circlepath");
     } else if (applied) {
-        title = @"Applied";
-        symbol = @"checkmark.circle.fill";
+        // Nothing left to apply here, so the same button leads back.
+        title = [NSString stringWithFormat:@"Back to %@", LSHostAppName() ?: @"the app"];
+        symbol = @"arrow.uturn.backward";
     } else {
         title = mode == LSSessionModeOff ? @"Apply location" : @"Replace location";
         symbol = mode == LSSessionModeOff ? @"checkmark.circle.fill" : @"arrow.triangle.2.circlepath";
@@ -1910,9 +2046,9 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     primary.image = [UIImage systemImageNamed:symbol];
     self.primaryButton.configuration = primary;
     self.primaryButton.accessibilityLabel = title;
-    self.primaryButton.accessibilityHint = applied ? @"This spot is already applied. Pick another place to replace it." : nil;
+    self.primaryButton.accessibilityHint = applied ? @"This spot is applied. Closes LSpoof." : nil;
     // LSSetButtonEnabled fades the fallback glow too; Liquid Glass never gets one.
-    LSSetButtonEnabled(self.primaryButton, self.tab == LSPickerTabRoute ? (controlsCurrentRoute || routeReady) : (self.hasSelection && !applied));
+    LSSetButtonEnabled(self.primaryButton, self.tab == LSPickerTabRoute ? (controlsCurrentRoute || routeReady) : self.hasSelection);
     UIButtonConfiguration *hold = self.holdButton.configuration;
     hold.title = controlsCurrentRoute ? @"Hold here" : @"Route controls";
     hold.image = [UIImage systemImageNamed:controlsCurrentRoute ? @"stop.fill" : @"playpause.fill"];
@@ -1929,6 +2065,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     BOOL animated = self.view.window != nil;
     BOOL saved = self.tab == LSPickerTabSaved, off = mode == LSSessionModeOff;
     LSSetHidden(self.holdButton, !moving, animated);
+    LSSetHidden(self.joystickButton, mode != LSSessionModeStatic, animated);
     LSSetHidden(self.offButton, off, animated);
     LSSetHidden(self.playbackRow, off, animated);
     LSSetHidden(self.footerPrimaryRow, saved, animated);
@@ -1949,6 +2086,11 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
         return;
     }
     if (!self.hasSelection) return;
+    if ([self selectionIsApplied]) {
+        // The second half of a double tap on Apply is not a wish to leave.
+        if (NSProcessInfo.processInfo.systemUptime - self.appliedAt > 0.6) [self dismissPicker];
+        return;
+    }
     // The visible Replace location action explicitly commits this reversible change.
     [self applyCoordinate:self.selectedCoordinate name:self.selectedName];
 }
@@ -1956,15 +2098,27 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     // A saved place can carry its own wander radius (#19).
     LSBookmark *saved = [BookmarksManager.shared bookmarkNearCoordinate:coordinate];
     if ([LSSessionController.shared applyStaticCoordinate:coordinate radiusOverride:saved ? saved.radius : NAN]) {
-        [PersistenceManager.shared recordRecentCoordinate:coordinate name:name];
-        self.appliedName = name.length ? name : nil;
+        PersistenceManager *store = PersistenceManager.shared;
+        BOOL named = !LSIsPlaceholderName(name);
+        [store recordRecentCoordinate:coordinate name:name];
+        // Applied before its street was known: the recent gets the name when it comes.
+        if (!named) [LSPlaceNames.shared lookUp:coordinate completion:^(BOOL found) {
+            NSDictionary *latest = store.recentLocations.firstObject;
+            BOOL same = fabs([latest[@"LSRecentLat"] doubleValue] - coordinate.latitude) < 1e-6 && fabs([latest[@"LSRecentLon"] doubleValue] - coordinate.longitude) < 1e-6;
+            if (found && latest && same) [store recordRecentCoordinate:coordinate name:[LSPlaceNames.shared nameNear:coordinate]];
+        }];
+        self.appliedName = named ? name : nil;
         self.appliedNameCoordinate = coordinate;
+        self.appliedAt = NSProcessInfo.processInfo.systemUptime;
+        // The first spot brings more buttons, which lift the card.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!self.closed && self.tab == LSPickerTabLocation && self.hasSelection) [self keepPinInSight];
+        });
         LSHapticApplied();
         self.pendingApplyRipple = LSMapAnimationsEnabled();
         [self refreshSession];
         [self celebrateApply];
-        NSString *place = name.length ? [NSString stringWithFormat:@"“%@” applied.", name] : @"Location applied.";
-        [self showMessage:[place stringByAppendingString:@" Close the picker to return to your app."] symbol:@"checkmark.circle.fill"];
+        [self showMessage:named ? [NSString stringWithFormat:@"“%@” applied.", name] : @"Location applied." symbol:@"checkmark.circle.fill"];
     } else {
         [self showMessage:@"This location could not be applied." symbol:@"exclamationmark.triangle.fill"];
         LSHapticWarning();
@@ -2002,6 +2156,11 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     [self refreshSession];
 }
 - (void)routeControlTapped { if (!self.holdButton.showsMenuAsPrimaryAction) [self holdHere]; }
+- (void)openJoystick {
+    [LSSteering.shared open];
+    LSHapticSelection();
+    [self dismissPicker];
+}
 - (void)holdHere {
     [LSSessionController.shared stopAndHold];
     [self refreshSession];
@@ -2012,7 +2171,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     PersistenceManager *store = PersistenceManager.shared;
     BOOL held = LSSessionController.shared.snapshot.mode == LSSessionModeStatic && store.hasStoredCoordinate;
     CLLocationCoordinate2D previous = held ? store.spoofCoordinate : kCLLocationCoordinate2DInvalid;
-    NSString *name = held ? [self appliedPlaceName] : @"";
+    NSString *name = held ? LSKnownPlaceName(previous) ?: @"" : @"";
     [self cancelDirections];
     self.selectionRevision++;
     [LSSessionController.shared disable];
@@ -2198,19 +2357,21 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     if (notice) [self showMessage:notice symbol:@"clock.badge.exclamationmark.fill"];
 }
 - (void)openSchedule {
+    [self finishDrawing];
     LSScheduleViewController *controller = [[LSScheduleViewController alloc] init];
     if (self.tab == LSPickerTabRoute && self.fetchedRoute && !self.directions) {
         LSRoute *route = self.fetchedRoute;
         LSPlaybackOptions *options = [self draftOptions];
-        controller.subject = [NSString stringWithFormat:@"Play the route “%@”", route.name];
+        controller.subject = [NSString stringWithFormat:@"Play the route “%@”", route.title];
         controller.subjectIsRoute = YES;
+        __weak typeof(self) weakSelf = self;
         controller.schedule = ^BOOL(NSDate *start, NSDate *end, BOOL daily) {
-            return [LSScheduler.shared scheduleRoute:route options:options name:route.name start:start end:end repeatsDaily:daily];
+            return [LSScheduler.shared scheduleRoute:[weakSelf currentVersionOfRoute:route] ?: route options:options name:route.title start:start end:end repeatsDaily:daily];
         };
     } else if (self.tab == LSPickerTabLocation && self.hasSelection) {
         CLLocationCoordinate2D coordinate = self.selectedCoordinate;
         LSBookmark *saved = [BookmarksManager.shared bookmarkNearCoordinate:coordinate];
-        NSString *name = saved.name ?: self.selectedName;
+        NSString *name = saved.name ?: (LSIsPlaceholderName(self.selectedName) ? LSCoordinateText(coordinate) : self.selectedName);
         double radius = saved ? saved.radius : NAN;
         controller.subject = [NSString stringWithFormat:@"Hold “%@”", name];
         controller.schedule = ^BOOL(NSDate *start, NSDate *end, BOOL daily) {
@@ -2317,13 +2478,14 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     __weak typeof(self) weakSelf = self;
     settings.didSave = ^{
         typeof(self) self = weakSelf;
-        [self updateRadiusPreview]; [self updateRealLocation]; [self refreshSession];
+        // The rows and the planner show the chosen units.
+        [self reloadSavedPlaces]; [self updateRouteUI]; [self updateRadiusPreview]; [self updateRealLocation]; [self refreshSession];
         [self showMessage:@"Settings saved." symbol:@"checkmark.circle.fill"];
     };
     settings.didRestore = ^(NSString *message) {
         typeof(self) self = weakSelf;
         self.appliedName = nil;
-        [self reloadSavedPlaces]; [self updateRadiusPreview]; [self updateRealLocation]; [self refreshSession];
+        [self reloadSavedPlaces]; [self updateRouteUI]; [self updateRadiusPreview]; [self updateRealLocation]; [self refreshSession];
         if (self.hasSelection && self.tab == LSPickerTabLocation) [self renderSelectedLocation];
         [self showMessage:message symbol:@"arrow.counterclockwise.circle.fill"];
     };
@@ -2459,7 +2621,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
         puck.accessibilityLabel = [NSString stringWithFormat:@"%@. %@", annotation.title ?: @"Location", LSCoordinateText(annotation.coordinate)];
         return puck;
     }
-    BOOL routeMarker = [annotation isKindOfClass:LSStartAnnotation.class] || [annotation isKindOfClass:LSDestinationAnnotation.class] || [annotation isKindOfClass:LSStopAnnotation.class];
+    BOOL routeMarker = [self isRouteMarker:annotation];
     // Separate reuse pools, so route styling never leaks into the preview pin.
     NSString *identifier = routeMarker ? @"LSRouteMarker" : @"LSMarker";
     MKMarkerAnnotationView *view = (id)[map dequeueReusableAnnotationViewWithIdentifier:identifier];
@@ -2469,7 +2631,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     view.canShowCallout = YES;
     view.animatesWhenAdded = LSMapAnimationsEnabled();
     view.displayPriority = MKFeatureDisplayPriorityRequired;
-    view.draggable = annotation == self.pin || annotation == self.startPin || annotation == self.endPin || [annotation isKindOfClass:LSStopAnnotation.class];
+    view.draggable = annotation == self.pin || (routeMarker && !self.routeFolded);
     view.markerTintColor = LSFillColor(LSErrorColor());
     view.glyphText = nil;
     view.glyphImage = [UIImage systemImageNamed:annotation == self.pin && self.placeApplied ? @"checkmark" : @"mappin"];
@@ -2484,7 +2646,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
         view.glyphText = index == NSNotFound ? nil : [NSString stringWithFormat:@"%lu", (unsigned long)index + 1];
     }
     view.accessibilityLabel = [NSString stringWithFormat:@"%@. %@", annotation.title ?: @"Location", LSCoordinateText(annotation.coordinate)];
-    view.accessibilityHint = view.draggable ? @"Drag to edit, or use the search and coordinate buttons." : nil;
+    view.accessibilityHint = view.draggable ? kLSDragHint : nil;
     // Last, so the route screen's own labels and colours win.
     if (routeMarker) [self styleRouteAnnotationView:view];
     return view;

@@ -19,6 +19,18 @@ static NSString * const kKeySmoothMotion = @"LSSmoothMotion";
 static NSString * const kKeyAccelerationProfile = @"LSAccelerationProfile";
 static NSString * const kKeyStopDwell = @"LSStopDwell";
 static NSString * const kKeyContinueInBackground = @"LSContinueInBackground";
+static NSString * const kKeySpeedVariation = @"LSSpeedVariation";
+static NSString * const kKeyUnitPreference = @"LSUnitPreference";
+static NSString * const kKeyRoadLimits = @"LSRoadLimits";
+static NSString * const kKeyRoadLights = @"LSRoadLights";
+static NSString * const kKeyRoadTunnels = @"LSRoadTunnels";
+static NSString * const kKeyRoadTraffic = @"LSRoadTraffic";
+static NSString * const kKeyRoadLimitFactor = @"LSRoadLimitFactor";
+static NSString * const kKeyRoadLookupAllowed = @"LSRoadLookupAllowed";
+static NSString * const kKeyBuildingLookupAllowed = @"LSBuildingLookupAllowed";
+static NSString * const kKeyHeldHeight = @"LSHeldHeight";
+static NSString * const kKeyStickSpeed = @"LSStickSpeed";
+static NSString * const kKeyHeldAccuracy = @"LSHeldAccuracy";
 static NSString * const kKeyActiveRadius = @"LSActiveRadius";
 static NSString * const kKeyRouteCheckpoint = @"LSRouteCheckpoint";
 static NSString * const kRecentLatitudeKey = @"LSRecentLat";
@@ -46,6 +58,8 @@ static const NSUInteger kLSMaxRecentLocations = 5;
 @property (nonatomic, assign) NSInteger cachedAccelerationProfile;
 @property (nonatomic, assign) double cachedStopDwell;
 @property (nonatomic, assign) BOOL cachedContinueInBackground;
+@property (nonatomic, assign) NSInteger cachedSpeedVariation;
+@property (nonatomic, assign) NSInteger cachedUnitPreference;
 @property (nonatomic, assign) double cachedActiveRadius;
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *cachedRecents;
 @property (nonatomic, assign) BOOL recentsLoaded;
@@ -56,7 +70,8 @@ static const NSUInteger kLSMaxRecentLocations = 5;
 @implementation PersistenceManager
 
 @dynamic simulationWasActive, altitude, heading, fluctuationEnabled, fluctuationRadius, keepLastSpoof, showRealLocation, showFloatingButton,
-    smoothMotion, accelerationProfile, stopDwell, continueInBackground, activeRadiusOverride;
+    smoothMotion, accelerationProfile, stopDwell, continueInBackground, activeRadiusOverride,
+    speedVariation, unitPreference, roadLimits, roadLights, roadTunnels, roadTraffic, roadLimitFactor, roadLookupAllowed, buildingLookupAllowed, heldHeight, heldAccuracy, stickSpeedKmh;
 
 + (instancetype)shared {
     static PersistenceManager *instance = nil;
@@ -152,6 +167,10 @@ static const NSUInteger kLSMaxRecentLocations = 5;
     double dwell = [self storedNumber:kKeyStopDwell fallback:0];
     self.cachedStopDwell = dwell >= 0 && dwell <= 3600 ? dwell : 0;
     self.cachedContinueInBackground = [self storedBool:kKeyContinueInBackground fallback:NO];
+    double variation = [self storedNumber:kKeySpeedVariation fallback:0];
+    self.cachedSpeedVariation = variation >= 0 && variation <= 5 ? (NSInteger)variation : 0;
+    double units = [self storedNumber:kKeyUnitPreference fallback:0];
+    self.cachedUnitPreference = units >= 0 && units <= 2 ? (NSInteger)units : 0;
     double radius = [self storedNumber:kKeyActiveRadius fallback:NAN];
     self.cachedActiveRadius = radius >= 0 && radius <= 1000 ? radius : NAN;
     if (self.cachedAltitude < -500 || self.cachedAltitude > 10000) self.cachedAltitude = 0;
@@ -405,6 +424,70 @@ static const NSUInteger kLSMaxRecentLocations = 5;
     self.cachedStopDwell = stopDwell;
     os_unfair_lock_unlock(&_lock);
     [self.defaults setDouble:stopDwell forKey:kKeyStopDwell];
+}
+- (NSInteger)speedVariation {
+    os_unfair_lock_lock(&_lock);
+    NSInteger value = self.cachedSpeedVariation;
+    os_unfair_lock_unlock(&_lock);
+    return value;
+}
+- (void)setSpeedVariation:(NSInteger)speedVariation {
+    if (speedVariation < 0 || speedVariation > 5) return;
+    os_unfair_lock_lock(&_lock);
+    self.cachedSpeedVariation = speedVariation;
+    os_unfair_lock_unlock(&_lock);
+    [self.defaults setInteger:speedVariation forKey:kKeySpeedVariation];
+}
+// Only the picker, on the main thread, reads these, so they need no cached copy.
+- (BOOL)roadLimits { return [self storedBool:kKeyRoadLimits fallback:NO]; }
+- (void)setRoadLimits:(BOOL)on { [self.defaults setBool:on forKey:kKeyRoadLimits]; }
+- (BOOL)roadLights { return [self storedBool:kKeyRoadLights fallback:NO]; }
+- (void)setRoadLights:(BOOL)on { [self.defaults setBool:on forKey:kKeyRoadLights]; }
+- (BOOL)roadTunnels { return [self storedBool:kKeyRoadTunnels fallback:NO]; }
+- (void)setRoadTunnels:(BOOL)on { [self.defaults setBool:on forKey:kKeyRoadTunnels]; }
+- (BOOL)roadTraffic { return [self storedBool:kKeyRoadTraffic fallback:NO]; }
+- (void)setRoadTraffic:(BOOL)on { [self.defaults setBool:on forKey:kKeyRoadTraffic]; }
+- (double)roadLimitFactor {
+    double factor = [self storedNumber:kKeyRoadLimitFactor fallback:1];
+    return factor >= 0.5 && factor <= 1.5 ? factor : 1;
+}
+- (void)setRoadLimitFactor:(double)factor {
+    if (isfinite(factor) && factor >= 0.5 && factor <= 1.5) [self.defaults setDouble:factor forKey:kKeyRoadLimitFactor];
+}
+- (BOOL)roadLookupAllowed { return [self storedBool:kKeyRoadLookupAllowed fallback:NO]; }
+- (void)setRoadLookupAllowed:(BOOL)allowed { [self.defaults setBool:allowed forKey:kKeyRoadLookupAllowed]; }
+- (BOOL)buildingLookupAllowed { return [self storedBool:kKeyBuildingLookupAllowed fallback:NO]; }
+- (void)setBuildingLookupAllowed:(BOOL)allowed { [self.defaults setBool:allowed forKey:kKeyBuildingLookupAllowed]; }
+- (double)heldHeight { return [self storedNumber:kKeyHeldHeight fallback:0]; }
+- (void)setHeldHeight:(double)height {
+    if (isfinite(height) && fabs(height) > 0.01 && fabs(height) < 200) [self.defaults setDouble:height forKey:kKeyHeldHeight];
+    else [self.defaults removeObjectForKey:kKeyHeldHeight];
+}
+- (double)heldAccuracy { return [self storedNumber:kKeyHeldAccuracy fallback:0]; }
+- (void)setHeldAccuracy:(double)accuracy {
+    if (isfinite(accuracy) && accuracy > 0 && accuracy < 1000) [self.defaults setDouble:accuracy forKey:kKeyHeldAccuracy];
+    else [self.defaults removeObjectForKey:kKeyHeldAccuracy];
+}
+- (double)stickSpeedKmh {
+    double kmh = [self storedNumber:kKeyStickSpeed fallback:5];
+    return kmh >= 1 && kmh <= 500 ? kmh : 5;
+}
+- (void)setStickSpeedKmh:(double)kmh {
+    if (isfinite(kmh) && kmh >= 1 && kmh <= 500) [self.defaults setDouble:kmh forKey:kKeyStickSpeed];
+}
+- (BOOL)speedVariationWasChosen { return [self.defaults objectForKey:kKeySpeedVariation] != nil; }
+- (NSInteger)unitPreference {
+    os_unfair_lock_lock(&_lock);
+    NSInteger value = self.cachedUnitPreference;
+    os_unfair_lock_unlock(&_lock);
+    return value;
+}
+- (void)setUnitPreference:(NSInteger)unitPreference {
+    if (unitPreference < 0 || unitPreference > 2) return;
+    os_unfair_lock_lock(&_lock);
+    self.cachedUnitPreference = unitPreference;
+    os_unfair_lock_unlock(&_lock);
+    [self.defaults setInteger:unitPreference forKey:kKeyUnitPreference];
 }
 - (BOOL)continueInBackground {
     os_unfair_lock_lock(&_lock);

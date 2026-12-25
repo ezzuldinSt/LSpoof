@@ -1,6 +1,7 @@
 #import "LSCoordinateEntryController.h"
 #import "LSUI.h"
 #import "LSMapLinks.h"
+#import "LSUnits.h"
 #import <MapKit/MapKit.h>
 
 #pragma mark - Reading pasted coordinates
@@ -225,16 +226,6 @@ static NSString *LSMapAppName(LSMapApp app) {
     }
     return @"map";
 }
-// Distances in the user's units ("33 ft", "10 m"). Kept: building a formatter is not cheap.
-static MKDistanceFormatter *LSShortDistanceFormatter(void) {
-    static MKDistanceFormatter *formatter;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        formatter = [[MKDistanceFormatter alloc] init];
-        formatter.unitStyle = MKDistanceFormatterUnitStyleAbbreviated;
-    });
-    return formatter;
-}
 // Initial compass bearing from one point to another, 0 to 360 degrees clockwise from north.
 static double LSBearingBetween(CLLocationCoordinate2D from, CLLocationCoordinate2D to) {
     double phi1 = from.latitude * M_PI / 180, phi2 = to.latitude * M_PI / 180, dLambda = (to.longitude - from.longitude) * M_PI / 180;
@@ -245,13 +236,12 @@ static double LSBearingBetween(CLLocationCoordinate2D from, CLLocationCoordinate
 static NSString *LSMoveText(CLLocationCoordinate2D from, CLLocationCoordinate2D to) {
     CLLocationDistance distance = LSDistanceBetween(from, to);
     if (distance == CLLocationDistanceMax) return nil;
-    MKDistanceFormatter *formatter = LSShortDistanceFormatter();
-    if (distance < 1) return [NSString stringWithFormat:@"Moved less than %@", [formatter stringFromDistance:1]];
+    if (distance < 1) return [NSString stringWithFormat:@"Moved less than %@", LSDistanceText(1, NO)];
     static NSArray<NSString *> *names;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ names = @[@"north", @"north-east", @"east", @"south-east", @"south", @"south-west", @"west", @"north-west"]; });
     long index = lround(LSBearingBetween(from, to) / 45) % 8;
-    return [NSString stringWithFormat:@"Moved %@ %@", [formatter stringFromDistance:distance], names[(NSUInteger)index]];
+    return [NSString stringWithFormat:@"Moved %@ %@", LSDistanceText(distance, NO), names[(NSUInteger)index]];
 }
 
 static NSString *const kLSMoveArrowSymbol = @"location.north.fill";
@@ -1717,7 +1707,7 @@ static UIView *LSEntryHeader(NSString *text) {
     __weak typeof(self) weakSelf = self;
     NSMutableArray<UIAccessibilityCustomAction *> *actions = [NSMutableArray array];
     NSArray<NSArray *> *moves = @[@[@"north", @10, @0], @[@"south", @-10, @0], @[@"east", @0, @10], @[@"west", @0, @-10]];
-    NSString *step = [LSShortDistanceFormatter() stringFromDistance:10]; // "33 ft" or "10 m"
+    NSString *step = LSDistanceText(10, NO); // "33 ft" or "10 m"
     for (NSArray *move in moves) {
         double north = [move[1] doubleValue], east = [move[2] doubleValue];
         [actions addObject:[[UIAccessibilityCustomAction alloc] initWithName:[NSString stringWithFormat:@"Move %@ %@", step, move[0]]
@@ -1945,7 +1935,7 @@ static UIView *LSEntryHeader(NSString *text) {
     NSMutableArray<UIKeyCommand *> *commands = [NSMutableArray arrayWithObjects:[UIKeyCommand keyCommandWithInput:UIKeyInputEscape modifierFlags:0 action:@selector(cancel)], use, nil];
     // Option + arrow nudges the spot like the VoiceOver actions; arrows stay with text while editing.
     if (self.hasPreview && !self.finished && !self.isEditingField) {
-        NSString *step = [LSShortDistanceFormatter() stringFromDistance:10];
+        NSString *step = LSDistanceText(10, NO);
         NSArray<NSArray<NSString *> *> *moves = @[@[UIKeyInputUpArrow, @"north"], @[UIKeyInputDownArrow, @"south"], @[UIKeyInputRightArrow, @"east"], @[UIKeyInputLeftArrow, @"west"]];
         for (NSArray<NSString *> *move in moves) {
             UIKeyCommand *nudge = [UIKeyCommand keyCommandWithInput:move[0] modifierFlags:UIKeyModifierAlternate action:@selector(nudgeFromKeyCommand:)];

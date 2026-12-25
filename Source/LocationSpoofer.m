@@ -27,6 +27,8 @@ static _Thread_local LSDeliveryContext ls_deliveryContext;
 @interface LSLocationHistory : NSObject
 @property (nonatomic, strong) CLLocation *location;
 @property (nonatomic, assign) uint64_t generation;
+// When the host got it; in a tunnel the location itself is older.
+@property (nonatomic, strong) NSDate *deliveredAt;
 @end
 @implementation LSLocationHistory
 @end
@@ -202,7 +204,8 @@ static CLLocation *LSLocationForSnapshot(LSSessionSnapshot *snapshot) {
         location = [[CLLocation alloc] initWithCoordinate:coordinate altitude:sample.altitude
                                      horizontalAccuracy:sample.horizontalAccuracy verticalAccuracy:sample.verticalAccuracy
                                                  course:course courseAccuracy:courseAccuracy
-                                                  speed:speed speedAccuracy:speedAccuracy timestamp:[NSDate date]];
+                                                  speed:speed speedAccuracy:speedAccuracy
+                                              timestamp:snapshot.signalLost ? sample.timestamp : [NSDate date]];
     } @finally {
         ls_internalCreate = previous;
     }
@@ -226,6 +229,7 @@ static CLLocation *LSRecordSample(CLLocationManager *manager, CLLocation *sample
         if (!history) history = [[LSLocationHistory alloc] init];
         history.location = sample;
         history.generation = generation;
+        history.deliveredAt = [NSDate date];
         objc_setAssociatedObject(manager, &ls_historyKey, history, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return previous ?: sample;
     }
@@ -237,18 +241,29 @@ static void LSNoteLocationRequest(CLLocationManager *manager) {
     }
 }
 
-// A failure is replaced by a sample when the host has none from this session yet, none since
-// its last requestLocation (a one-shot request ends with exactly one update or failure), or
-// none delivered recently.
-static BOOL LSNeedsReplacementSample(CLLocationManager *manager, uint64_t generation) {
+// When the host last got a sample of this session that also answers its last request, or nil: a
+// one-shot request ends with exactly one update or failure.
+static NSDate *LSLastDelivery(CLLocationManager *manager, uint64_t generation) {
     @synchronized(manager) {
         LSLocationHistory *history = objc_getAssociatedObject(manager, &ls_historyKey);
-        NSDate *delivered = history && history.generation == generation ? history.location.timestamp : nil;
-        if (!delivered) return YES;
+        NSDate *delivered = history && history.generation == generation ? history.deliveredAt : nil;
         NSDate *requested = objc_getAssociatedObject(manager, &ls_requestKey);
-        if (requested && [delivered compare:requested] == NSOrderedAscending) return YES;
-        return -delivered.timeIntervalSinceNow >= kLSRecentSampleInterval;
+        return delivered && requested && [delivered compare:requested] == NSOrderedAscending ? nil : delivered;
     }
+}
+
+// Inside a tunnel nothing arrives, as on a real drive (#34). Only a host that waits for an answer,
+// because it just asked or just started, gets the last position from before it, once.
+static BOOL LSIsWithheld(CLLocationManager *manager, LSSessionSnapshot *snapshot) {
+    return snapshot.signalLost && LSLastDelivery(manager, snapshot.generation) != nil;
+}
+
+// A failure is replaced by a sample when the host has none from this session yet, none since
+// its last requestLocation, or none delivered recently.
+static BOOL LSNeedsReplacementSample(CLLocationManager *manager, LSSessionSnapshot *snapshot) {
+    NSDate *delivered = LSLastDelivery(manager, snapshot.generation);
+    if (!delivered) return YES;
+    return !snapshot.signalLost && -delivered.timeIntervalSinceNow >= kLSRecentSampleInterval;
 }
 
 static BOOL LSIsSystemClass(Class cls) {
@@ -272,6 +287,7 @@ static void LSInstallDelegateHooks(id delegate) {
                 NSArray *delivered = locations;
                 if (!LSIsNestedDelivery(receiver, manager, modern) && !LSIsLibraryLocationManager(manager)) {
                     LSSessionSnapshot *snapshot = [LSSessionController shared].snapshot;
+                    if (LSIsWithheld(manager, snapshot)) return;
                     CLLocation *sample = LSLocationForSnapshot(snapshot);
                     if (sample) delivered = @[sample];
                     LSRecordSample(manager, sample, snapshot.generation);
@@ -290,6 +306,7 @@ static void LSInstallDelegateHooks(id delegate) {
                 CLLocation *previousSample = oldLocation;
                 if (!LSIsNestedDelivery(receiver, manager, legacy) && !LSIsLibraryLocationManager(manager)) {
                     LSSessionSnapshot *snapshot = [LSSessionController shared].snapshot;
+                    if (LSIsWithheld(manager, snapshot)) return;
                     CLLocation *sample = LSLocationForSnapshot(snapshot);
                     CLLocation *history = LSRecordSample(manager, sample, snapshot.generation);
                     if (sample) { delivered = sample; previousSample = history; }
@@ -314,7 +331,7 @@ static void LSInstallDelegateHooks(id delegate) {
                     if (sample) {
                         // Delivered on this thread, the manager's; the update hooks above
                         // substitute the current sample and record history.
-                        if (!LSNeedsReplacementSample(manager, snapshot.generation)) return;
+                        if (!LSNeedsReplacementSample(manager, snapshot)) return;
                         if ([receiver respondsToSelector:modern]) {
                             [receiver locationManager:manager didUpdateLocations:@[sample]];
                         } else if ([receiver respondsToSelector:legacy]) {
@@ -412,6 +429,7 @@ static void LSAnswerLocationRequest(CLLocationManager *manager, void (*original)
 @property (nonatomic, strong) NSTimer *timer;
 @property (nonatomic) LSSessionMode lastMode;
 @property (nonatomic) uint64_t lastGeneration;
+@property (nonatomic) BOOL lastSignalLost;
 @property (nonatomic) CLLocationCoordinate2D lastHeld;
 @end
 
@@ -437,14 +455,17 @@ static void LSAnswerLocationRequest(CLLocationManager *manager, void (*original)
     LSSessionSnapshot *snapshot = [LSSessionController shared].snapshot;
     LSSessionMode mode = snapshot.mode;
     BOOL modeChanged = mode != self.lastMode || snapshot.generation != self.lastGeneration;
+    // Out of a tunnel the host catches up at once.
+    BOOL surfaced = self.lastSignalLost && !snapshot.signalLost;
     self.lastMode = mode;
     self.lastGeneration = snapshot.generation;
+    self.lastSignalLost = snapshot.signalLost;
     if (mode == LSSessionModeMoving) {
         if (!self.timer) {
             self.timer = [NSTimer timerWithTimeInterval:1.0 target:self selector:@selector(tick) userInfo:nil repeats:YES];
             [NSRunLoop.mainRunLoop addTimer:self.timer forMode:NSRunLoopCommonModes];
         }
-        if (modeChanged) [self pushSnapshot:snapshot force:YES];
+        if (modeChanged || surfaced) [self pushSnapshot:snapshot force:YES];
         return;
     }
     [self.timer invalidate];
@@ -480,6 +501,7 @@ static void LSAnswerLocationRequest(CLLocationManager *manager, void (*original)
         BOOL significant = (services & LSManagerServiceSignificant) &&
             (!background || manager.authorizationStatus == kCLAuthorizationStatusAuthorizedAlways);
         if (!standard && !significant) continue;
+        if (LSIsWithheld(manager, snapshot)) continue;
         CLLocation *sample = LSLocationForSnapshot(snapshot);
         if (!sample) return;
         CLLocation *previous = objc_getAssociatedObject(manager, &ls_pushedKey);
@@ -528,6 +550,8 @@ static void LSAnswerLocationRequest(CLLocationManager *manager, void (*original)
             void (*original)(id, SEL) = (void *)implementation;
             return imp_implementationWithBlock(^(CLLocationManager *manager) {
                 LSSetManagerService(manager, LSManagerServiceStandard, YES);
+                // CoreLocation answers a start with the last position it has, also without signal.
+                if (!LSIsLibraryLocationManager(manager)) LSNoteLocationRequest(manager);
                 original(manager, start);
             });
         });
