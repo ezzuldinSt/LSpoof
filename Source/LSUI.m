@@ -377,7 +377,7 @@ UIButton *LSIconButton(NSString *symbol, NSString *accessibilityLabel) {
     return button;
 }
 
-static char ls_chipSelectedKey, ls_chipCheckKey, ls_chipOriginalImageKey, ls_chipIconColorKey, ls_chipShownIconKey, ls_chipLinesKey;
+static char ls_chipSelectedKey, ls_chipCheckKey, ls_chipOriginalImageKey, ls_chipIconColorKey, ls_chipLinesKey;
 void LSSetChipIconColor(UIButton *chip, UIColor *color) {
     objc_setAssociatedObject(chip, &ls_chipIconColorKey, color, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [chip setNeedsUpdateConfiguration];
@@ -395,6 +395,12 @@ static void LSStyleChipBackground(UIButtonConfiguration *config, BOOL selected) 
         background.strokeOutset = 0;
     }
     config.background = background;
+}
+static void LSStyleChipIcon(UIButton *chip, UIButtonConfiguration *config) {
+    BOOL selected = [objc_getAssociatedObject(chip, &ls_chipSelectedKey) boolValue];
+    UIColor *idle = objc_getAssociatedObject(chip, &ls_chipIconColorKey) ?: LSAccentTextColor();
+    UIColor *icon = !chip.enabled ? nil : (selected ? UIColor.whiteColor : idle);
+    config.imageColorTransformer = icon ? ^UIColor *(__unused UIColor *color) { return icon; } : nil;
 }
 UIButton *LSChipButton(NSString *title, NSString *symbol) {
     UIButtonConfiguration *config = UIButtonConfiguration.grayButtonConfiguration;
@@ -425,17 +431,7 @@ UIButton *LSChipButton(NSString *title, NSString *symbol) {
         NSInteger lines = [objc_getAssociatedObject(chip, &ls_chipLinesKey) integerValue];
         BOOL wraps = lines == 2 || (lines == 0 && UIContentSizeCategoryIsAccessibilityCategory(chip.traitCollection.preferredContentSizeCategory));
         updated.titleLineBreakMode = wraps ? NSLineBreakByWordWrapping : NSLineBreakByTruncatingTail;
-        // A transformer the caller installed wins. Ours returns the exact colour object it last
-        // installed, which a caller's transformer cannot.
-        UIConfigurationColorTransformer current = updated.imageColorTransformer;
-        UIColor *shown = objc_getAssociatedObject(chip, &ls_chipShownIconKey);
-        if (!current || (shown && current(UIColor.clearColor) == shown)) {
-            BOOL selected = [objc_getAssociatedObject(chip, &ls_chipSelectedKey) boolValue];
-            UIColor *idle = objc_getAssociatedObject(chip, &ls_chipIconColorKey) ?: LSAccentTextColor();
-            UIColor *icon = !chip.enabled ? nil : (selected ? UIColor.whiteColor : idle);
-            updated.imageColorTransformer = icon ? ^UIColor *(__unused UIColor *color) { return icon; } : nil;
-            objc_setAssociatedObject(chip, &ls_chipShownIconKey, icon, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
+        LSStyleChipIcon(chip, updated);
         chip.configuration = updated;
     };
     button.translatesAutoresizingMaskIntoConstraints = NO;
@@ -480,6 +476,8 @@ void LSSetChipSelected(UIButton *chip, BOOL selected) {
         objc_setAssociatedObject(chip, &ls_chipCheckKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     LSStyleChipBackground(config, selected);
+    // Here too: the cross-dissolve could end with the icon still white, unseen on a light chip.
+    LSStyleChipIcon(chip, config);
     if (changed && chip.window) {
         // Cross-dissolve is not motion, so it also runs with Reduce Motion.
         [UIView transitionWithView:chip duration:0.2 options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction animations:^{

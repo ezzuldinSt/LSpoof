@@ -509,6 +509,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     self.selectedCoordinate = kCLLocationCoordinate2DInvalid;
     self.selectedName = @"Selected location";
     self.lookedAt = kCLLocationCoordinate2DInvalid;
+    self.selectedCoordinate = kCLLocationCoordinate2DInvalid;
     self.tab = LSPickerTabLocation;
     self.previousMode = LSSessionController.shared.snapshot.mode;
     PersistenceManager *store = PersistenceManager.shared;
@@ -691,7 +692,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     self.statusChipRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.statusChip, self.appliedLabel]];
     self.statusChipRow.alignment = UIStackViewAlignmentCenter;
     self.statusChipRow.spacing = 8;
-    // Capsule above the name; side by side in the landscape side panel (applyStatusLineLayout).
+    // Capsule above the name.
     self.statusLine = [[UIStackView alloc] initWithArrangedSubviews:@[self.statusChipRow, self.brandLabel]];
     self.statusLine.axis = UILayoutConstraintAxisVertical;
     self.statusLine.alignment = UIStackViewAlignmentLeading;
@@ -872,10 +873,9 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
 }
 - (void)applyStatusLineLayout {
     BOOL large = UIContentSizeCategoryIsAccessibilityCategory(self.traitCollection.preferredContentSizeCategory);
-    BOOL inlined = self.sideLayout && !large;
-    self.statusLine.axis = inlined ? UILayoutConstraintAxisHorizontal : UILayoutConstraintAxisVertical;
-    self.statusLine.alignment = inlined ? UIStackViewAlignmentCenter : UIStackViewAlignmentLeading;
-    self.statusLine.spacing = inlined ? 8 : 6;
+    // Closer together in the landscape side panel, where height is short. On one line with the
+    // capsule the name was cut to its first word.
+    self.statusLine.spacing = self.sideLayout ? 2 : 6;
     self.statusChipRow.axis = large ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
     self.statusChipRow.alignment = large ? UIStackViewAlignmentLeading : UIStackViewAlignmentCenter;
 }
@@ -1544,6 +1544,8 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     BOOL plays = mode == LSSessionModeMoving || mode == LSSessionModePaused;
     if (plays && previous == LSSessionModeStatic && self.hasSelection && self.placeApplied) {
         self.hasSelection = NO;
+        // The Coordinates screen then starts empty, not in the ocean at 0, 0.
+        self.selectedCoordinate = kCLLocationCoordinate2DInvalid;
         if (self.pin) [self.mapView removeAnnotation:self.pin];
         self.pin = nil;
         if (self.tab == LSPickerTabLocation) [self renderEmptyPlace];
@@ -1905,8 +1907,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     }
     BOOL numbers = playing && self.tab != LSPickerTabRoute;
     if (numbers && ![self.appliedLabel.text isEqualToString:left]) self.appliedLabel.text = left;
-    // Beside the name in the landscape side panel there is no room for the time as well.
-    LSSetHidden(self.appliedLabel, !numbers || self.statusLine.axis == UILayoutConstraintAxisHorizontal, animated);
+    LSSetHidden(self.appliedLabel, !numbers, animated);
     if (numbers) {
         if (![self.statusProgress.fillColor isEqual:color]) self.statusProgress.fillColor = color;
         // Starts from where the route is, not with a sweep from zero.
