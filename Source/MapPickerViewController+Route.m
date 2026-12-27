@@ -787,6 +787,11 @@ static UIButton *LSTransportButton(NSString *symbol, NSString *label, CGFloat di
 
 #pragma mark - Controls
 
+// Text that starts at the button's edge: rounded corners grow with large text and cut its first letters.
+static void LSSquareCorners(UIButtonConfiguration *config) {
+    config.cornerStyle = UIButtonConfigurationCornerStyleFixed;
+    config.background.cornerRadius = 0;
+}
 static UIButton *LSEndpointButton(NSString *caption) {
     UIButtonConfiguration *config = UIButtonConfiguration.plainButtonConfiguration;
     config.title = caption;
@@ -796,6 +801,7 @@ static UIButton *LSEndpointButton(NSString *caption) {
     config.titleLineBreakMode = NSLineBreakByWordWrapping;
     config.subtitleLineBreakMode = NSLineBreakByWordWrapping;
     config.contentInsets = NSDirectionalEdgeInsetsMake(10, 0, 10, 4);
+    LSSquareCorners(config);
     config.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *attributes) {
         NSMutableDictionary *result = [attributes mutableCopy];
         result[NSFontAttributeName] = LSFont(UIFontTextStyleFootnote, UIFontWeightSemibold, 22);
@@ -838,6 +844,7 @@ static UIButton *LSAddStopButton(void) {
     config.titleAlignment = UIButtonConfigurationTitleAlignmentLeading;
     config.subtitleLineBreakMode = NSLineBreakByWordWrapping;
     config.contentInsets = NSDirectionalEdgeInsetsMake(10, 0, 10, 4);
+    LSSquareCorners(config);
     config.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *attributes) {
         NSMutableDictionary *result = [attributes mutableCopy];
         result[NSFontAttributeName] = LSFont(UIFontTextStyleBody, UIFontWeightSemibold, 30);
@@ -971,6 +978,7 @@ static UIButton *LSLegButton(void) {
     config.titleAlignment = UIButtonConfigurationTitleAlignmentLeading;
     config.titleLineBreakMode = NSLineBreakByWordWrapping;
     config.contentInsets = NSDirectionalEdgeInsetsMake(6, 0, 6, 4);
+    LSSquareCorners(config);
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
     button.configuration = config;
     button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
@@ -1345,6 +1353,9 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     [edit setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [edit addTarget:self action:@selector(openRouteEditor) forControlEvents:UIControlEventTouchUpInside];
     LSTraitStack *trip = LSRouteRow(@[self.routeTripLabel, edit], 10, UIStackViewAlignmentCenter, UIContentSizeCategoryAccessibilityMedium);
+    // At Fill, the button's own width became that of the whole planner with very large text, even
+    // while this card is hidden.
+    trip.stackedAlignment = UIStackViewAlignmentLeading;
     // One VoiceOver element: the trip opens the editor; Pause or Resume is its action.
     trip.isAccessibilityElement = YES;
     trip.accessibilityTraits = UIAccessibilityTraitButton;
@@ -4345,7 +4356,11 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 - (void)trackMilestonesActive:(BOOL)active complete:(BOOL)complete {
     LSRouteSimulator *engine = LSRouteSimulator.shared;
     LSRoute *route = engine.route;
-    if (!route || (!active && !complete)) return;
+    if (!route || (!active && !complete)) {
+        // No longer the applied one: its passed stops get their numbers back.
+        if (self.milestoneRoute) { self.milestoneRoute = nil; [self refreshStopProgress]; }
+        return;
+    }
     double total = engine.totalDistance;
     double covered = complete ? total : engine.distanceCovered;
     NSUInteger stops = complete ? route.plannedStopCount : engine.plannedStopsReached;
