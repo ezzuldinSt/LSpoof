@@ -563,5 +563,4 @@ typedef NS_ENUM(NSInteger, LSSheetHeight) { LSSheetLow, LSSheetHalf, LSSheetFull
 - (void)fasterTapped;
 - (void)instrumentPlayPause;
 @end
-FOUNDATION_EXPORT UIButton *LSTransportButton(NSString *symbol, NSString *label, CGFloat diameter, BOOL prominent);
 NS_ASSUME_NONNULL_END

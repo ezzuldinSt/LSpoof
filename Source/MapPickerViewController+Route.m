@@ -583,27 +583,6 @@ static char ls_routeRelayKey;
 - (void)accessibilityDecrement { if (self.decrement) self.decrement(); }
 @end
 
-UIButton *LSTransportButton(NSString *symbol, NSString *label, CGFloat diameter, BOOL prominent) {
-    UIButtonConfiguration *config = prominent ? UIButtonConfiguration.filledButtonConfiguration : UIButtonConfiguration.grayButtonConfiguration;
-    config.image = [UIImage systemImageNamed:symbol];
-    config.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration configurationWithPointSize:prominent ? 26 : 20 weight:UIImageSymbolWeightBold];
-    config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-    config.baseBackgroundColor = prominent ? LSFillColor(LSRouteColor()) : UIColor.tertiarySystemFillColor;
-    config.baseForegroundColor = prominent ? UIColor.whiteColor : UIColor.labelColor;
-    config.contentInsets = NSDirectionalEdgeInsetsZero;
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-    button.configuration = config;
-    button.translatesAutoresizingMaskIntoConstraints = NO;
-    button.accessibilityLabel = label;
-    button.largeContentTitle = label;
-    button.showsLargeContentViewer = YES;
-    [button addInteraction:[[UILargeContentViewerInteraction alloc] init]];
-    [NSLayoutConstraint activateConstraints:@[[button.widthAnchor constraintEqualToConstant:diameter],
-                                              [button.heightAnchor constraintEqualToConstant:diameter]]];
-    LSAddPressFeedback(button);
-    return button;
-}
-
 // Live playback: the time left as the one big number, speed now, progress with stops, distance
 // done and to go, and the transport controls. What the route is doing stands in the header above,
 // once; only the arrival is told here. The readout is one VoiceOver element.
@@ -4455,12 +4434,6 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     self.routeTripRow.accessibilityLabel = spoken;
 }
 
-- (NSString *)destinationOfRoute:(LSRoute *)route {
-    NSString *name = route.waypoints.count >= 2 ? route.waypoints.lastObject.name : nil;
-    if (LSIsPlaceholderName(name) || [@[@"Track end", @"End"] containsObject:name]) return route.title;
-    return [NSString stringWithFormat:@"To %@", name];
-}
-
 - (void)renderInstrumentActive:(BOOL)active complete:(BOOL)complete {
     LSRouteSimulator *engine = LSRouteSimulator.shared;
     LSRouteInstrumentView *gauge = self.routeInstrument;
@@ -4476,7 +4449,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
             if (route.stopDwells[index].doubleValue < 0 && total > 0) [fractions addObject:@(route.stopDistances[index].doubleValue / total)];
         }
         gauge.bar.stopFractions = fractions;
-        LSSetText(gauge.headingLabel, [self destinationOfRoute:route]);
+        LSSetText(gauge.headingLabel, route.destinationTitle);
     }
     NSUInteger planned = gauge.bar.stopFractions.count;
     NSUInteger reached = complete ? planned : MIN(planned, engine.plannedStopsReached);
@@ -4589,7 +4562,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     NSString *message = nil;
     BOOL arrived = complete && !self.milestoneArrived;
     if (arrived) {
-        NSString *destination = [self destinationOfRoute:route];
+        NSString *destination = route.destinationTitle;
         message = [destination hasPrefix:@"To "] ? [NSString stringWithFormat:@"Arrived at %@.", [destination substringFromIndex:3]] : @"Arrived.";
         [self celebrateArrival];
     } else if (stops > self.milestoneStops) {

@@ -377,6 +377,27 @@ UIButton *LSIconButton(NSString *symbol, NSString *accessibilityLabel) {
     return button;
 }
 
+UIButton *LSTransportButton(NSString *symbol, NSString *label, CGFloat diameter, BOOL prominent) {
+    UIButtonConfiguration *config = prominent ? UIButtonConfiguration.filledButtonConfiguration : UIButtonConfiguration.grayButtonConfiguration;
+    config.image = [UIImage systemImageNamed:symbol];
+    config.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration configurationWithPointSize:prominent ? 26 : 20 weight:UIImageSymbolWeightBold];
+    config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    config.baseBackgroundColor = prominent ? LSFillColor(LSRouteColor()) : UIColor.tertiarySystemFillColor;
+    config.baseForegroundColor = prominent ? UIColor.whiteColor : UIColor.labelColor;
+    config.contentInsets = NSDirectionalEdgeInsetsZero;
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    button.configuration = config;
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    button.accessibilityLabel = label;
+    button.largeContentTitle = label;
+    button.showsLargeContentViewer = YES;
+    [button addInteraction:[[UILargeContentViewerInteraction alloc] init]];
+    [NSLayoutConstraint activateConstraints:@[[button.widthAnchor constraintEqualToConstant:diameter],
+                                              [button.heightAnchor constraintEqualToConstant:diameter]]];
+    LSAddPressFeedback(button);
+    return button;
+}
+
 static char ls_chipSelectedKey, ls_chipCheckKey, ls_chipOriginalImageKey, ls_chipIconColorKey, ls_chipLinesKey;
 void LSSetChipIconColor(UIButton *chip, UIColor *color) {
     objc_setAssociatedObject(chip, &ls_chipIconColorKey, color, OBJC_ASSOCIATION_RETAIN_NONATOMIC);

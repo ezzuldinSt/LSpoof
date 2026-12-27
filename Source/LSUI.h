@@ -31,6 +31,9 @@ FOUNDATION_EXPORT void LSSetButtonEnabled(UIButton *button, BOOL enabled);
 FOUNDATION_EXPORT void LSSetButtonGlow(UIButton *button, BOOL glow);
 // Round 44 pt glass button for floating map and header controls.
 FOUNDATION_EXPORT UIButton *LSIconButton(NSString *symbol, NSString *accessibilityLabel);
+// Round playback control: Pause and Resume prominent, Slower and Faster not. The label is its name for
+// VoiceOver and the Large Content Viewer.
+FOUNDATION_EXPORT UIButton *LSTransportButton(NSString *symbol, NSString *label, CGFloat diameter, BOOL prominent);
 // Compact capsule action, optionally selectable.
 FOUNDATION_EXPORT UIButton *LSChipButton(NSString *title, NSString * _Nullable symbol);
 // Selected chips are filled and bold, and show a checkmark when they have no symbol (or when

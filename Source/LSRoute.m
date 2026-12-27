@@ -515,6 +515,12 @@ static NSString *LSNameFromPlaces(NSArray<LSRouteWaypoint *> *waypoints) {
     return from ? [NSString stringWithFormat:@"From %@", places.firstObject.name] : @"Route";
 }
 
+- (NSString *)destinationTitle {
+    NSString *name = self.waypoints.count >= 2 ? self.waypoints.lastObject.name : nil;
+    if (LSIsPlaceholderName(name) || [@[@"Track end", @"End"] containsObject:name]) return self.title;
+    return [NSString stringWithFormat:@"To %@", name];
+}
+
 - (instancetype)routeWithPlaceNames:(NSArray<NSString *> *)names {
     if (names.count != self.waypoints.count) return nil;
     LSRoute *route = [self sharedCopy];
