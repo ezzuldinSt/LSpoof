@@ -171,7 +171,7 @@ The picker has three tabs: **Location** for one spot, **Route** for a trip, and 
 2. **Check it.** The card shows the place name and its coordinates. Drag the pin to fine-tune it.
 3. **Tap Apply location.** The header changes to **Holding location** and the app sees you there. The same button now reads **Back to** and the app's name: tap it and carry on.
 
-**Turn off** at the bottom always stops spoofing, and the app gets its real location again.
+**Turn off** at the bottom always stops spoofing, and the app gets its real location again. The message offers **Apply again**, or **Resume route** when a route was under way.
 
 <details>
 <summary><b>All the details</b></summary>
@@ -209,6 +209,7 @@ While it plays, the top of the Route tab shows the **time left**, your speed, th
 <br>
 
 - **Stops:** each stop's menu can change it, move it earlier or later, or remove it. Pins can be dragged, and **Reverse the route** flips From, To and the stops.
+- **Undo:** the arrow in the corner of the map takes back your last change, up to 30 in a row: a moved pin, a new From or To, stops, a reversed route, paths, drawings, speeds, waits, the type of a place, and an import or a saved route that replaced your plan. The route from before comes straight back, without looking it up again.
 - **Paths:** directions are fetched leg by leg through every stop. Changing the path type fetches them again. Walking paths go on in a straight line to the pin itself when it's off the street, up to 150 m, such as inside a building.
 - **Direct paths** follow no streets: a straight line from one place to the next, which needs no connection. **Draw on the map** shapes it: tap along the path in order, with **Undo** for the last point, then **Done**. Zoom in to draw through a building. The points you draw belong to the path and don't count as stops.
 - **Speeds:** Walk 5 km/h, Jog 8 km/h, Run 12 km/h, Bike 15 km/h, Drive 50 km/h, or a custom value from 1 to 500 km/h (1 to 310 mph). Bike is a speed, not cycling directions. Imported tracks with times also offer **Recorded**, which replays the trip at its own pace.
@@ -264,7 +265,7 @@ Turning on the limits or the lights also turns on **Smooth** motion, so the loca
 
 - **The planner folds into one line.** **Edit route** opens it again and **Done** folds it. Until then, taps on the map and its pins change nothing, so a stray tap can't replace the route.
 - **On the map,** a new route draws itself in, the part already travelled turns grey, and passed stops become checkmarks. The applied position has its own marker.
-- **Live changes:** **Slower** and **Faster** change the speed without restarting. On a leg with its own speed they step that leg's speed, and the card says **on this leg**. Changes to motion, waits or speed apply to the route that is playing. Removing a stop can be undone.
+- **Live changes:** **Slower** and **Faster** change the speed without restarting. On a leg with its own speed they step that leg's speed, and the card says **on this leg**. Changes to motion, waits or speed apply to the route that is playing.
 - **The numbers agree:** the time left, **Finish in** and exported files all time each leg at its own speed, the same way playback does. The countdown keeps going while the route waits at a stop.
 - **Pause / Resume**, **Hold here** and **Turn off** each do something different, and route controls stay available from the Location and Saved tabs through a labelled menu.
 - **Arriving** holds the destination and keeps it, even with the picker closed. **Replay route** starts the same path again from From.
@@ -288,13 +289,13 @@ If the app quits or is closed part-way through a route:
 - It also offers **Resume route**, with where it carries on from and what's left ("From about 3.2 km · 12 min left"). You'll find it on the Route tab (the picker opens on it) and in the floating button's touch-and-hold menu.
 - **Resume route** continues from that point with the same speed, motion and waits, each leg's own path and speed, each stop's own wait, and the rest of any wait at a stop. **Replay route** starts over from From.
 
-**Stop and hold here** leaves the same offer. A route that has arrived offers nothing to resume, and applying another location or **Turn off** clears the saved route. If the saved route can't be read, LSpoof keeps the held location and quietly drops the route.
+**Stop and hold here** leaves the same offer. A route that has arrived offers nothing to resume, and applying another location or **Turn off** clears the saved route. The message after **Turn off** still offers **Resume route** for a few seconds, also in the middle of a route. If the saved route can't be read, LSpoof keeps the held location and quietly drops the route.
 
 </details>
 
 ### Move it by hand
 
-The **joystick** moves the applied location wherever you push it. Up is north, and the further you push, the faster it goes.
+The **joystick** moves the applied location wherever you push it. Up is north, and the further you push, the faster it goes. The side you push to lights up, and a tap under your thumb tells you when you're at full speed.
 
 1. **Touch and hold the floating button and choose Joystick**, or tap **Joystick** at the bottom of the picker while a spot is held.
 2. **Push the stick.** Let go and the location stops and stays there. The lock keeps it going without your finger.
@@ -308,7 +309,7 @@ The **joystick** moves the applied location wherever you push it. Up is north, a
 - It starts where the location is held. With nothing applied it starts at your real location. A playing route stops where it is, and **Resume route** can carry on with it later.
 - Drag the joystick by its edges to move it. It comes back where you left it.
 - **Speed variation**, in the motion menu of the Route tab, applies here too.
-- **A game controller** connected to the phone works while the joystick is open: the left stick or the D-pad moves, **L1** and **R1** change the speed, and **A** keeps going in the direction you hold, or stops. In a game that uses the controller itself, both react to it.
+- **A game controller** connected to the phone works while the joystick is open: the left stick or the D-pad moves, **L1** and **R1** change the speed, and **A** keeps going in the direction you hold, or stops. After 3 seconds without a touch, the joystick shrinks to a small label with the speed, so it doesn't cover the app; tap it to bring the joystick back. In a game that uses the controller itself, both react to it.
 - With VoiceOver, the joystick's actions go in each of the eight directions, and stop.
 - It stops while the picker is open, and when you leave the app. With the lock and **Keep routes moving in the background** on, it keeps going for as long as iOS keeps the app running.
 - Starting a route or turning LSpoof off closes it.
@@ -455,7 +456,7 @@ The summary at the top says when it starts and ends. While something is schedule
 
 <p align="center"><img src="assets/readme/guide-settings.svg" width="100%" alt="Guide: tap the gear, set altitude, course and natural wander, then back up to a file or the clipboard."></p>
 
-Tap the **gear** in the picker's header. Changes stay local until you tap **Save** (it's only enabled when something changed). **Cancel**, or swiping down with unsaved edits, asks whether to save or discard them.
+Tap the **gear** in the picker's header. Every change applies right away, in the app too. A number you type applies when you tap **Done**. **Undo** in the corner takes back what you changed, step by step, for as long as Settings is open.
 
 | Setting | What it does |
 |---|---|
@@ -500,7 +501,7 @@ Tap the **gear** in the picker's header. Changes stay local until you tap **Save
 - **Colour:** semantic light and dark colours with Increase Contrast variants. State is never shown by colour alone, and Differentiate Without Color adds symbols and outlines.
 - **Motion and transparency:** Reduce Motion swaps springs and moving effects for fades, and Reduce Transparency makes glass surfaces solid.
 - **VoiceOver and Voice Control:** names, values and custom actions throughout, with at least 44-point touch targets.
-- **Keyboard:** keyboard-aware scrolling, Escape and back to dismiss, **⌘1/⌘2/⌘3** for the tabs, **⌘F** to search, and **⌘S** to save settings or a schedule.
+- **Keyboard:** keyboard-aware scrolling, Escape and back to dismiss, **⌘1/⌘2/⌘3** for the tabs, **⌘F** to search, **⌘Z** to undo in the planner and in Settings, and **⌘S** to save a schedule.
 - **No gestures required:** coordinate entry and row menus offer alternatives to map gestures and drag-to-reorder.
 
 </details>
