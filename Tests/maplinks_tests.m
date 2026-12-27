@@ -156,6 +156,19 @@ static void TestTextAndBuild(void) {
     CHECK([LSMapLinks URLForApp:LSMapAppGoogle places:@[] mode:nil legacyApple:NO] == nil, "no places, no link");
 }
 
+static NSString *Found(NSString *text) { return [LSMapLinks firstMapLinkInText:text].absoluteString; }
+static void TestLinksInText(void) {
+    NSString *diner = @"https://www.google.com/maps/search/?api=1&query=McDonald's";
+    CHECK([Found([@"Lunch at " stringByAppendingString:diner]) isEqualToString:diner], "an apostrophe is part of a link: %s", Found(diner).UTF8String);
+    CHECK([Found([NSString stringWithFormat:@"'%@'", @"https://maps.google.com/?q=1,2"]) isEqualToString:@"https://maps.google.com/?q=1,2"], "a quote around a link is not");
+    NSString *tower = @"https://maps.google.com/?q=Tower+(Paris)";
+    CHECK([Found([tower stringByAppendingString:@"."]) isEqualToString:tower], "a bracket opened within a link stays: %s", Found(tower).UTF8String);
+    CHECK([Found(@"(see https://maps.google.com/?q=1,2).") isEqualToString:@"https://maps.google.com/?q=1,2"], "one opened before it does not");
+    // Lower case of the dotted capital I is longer than itself.
+    NSString *turkish = [[@"" stringByPaddingToLength:40 withString:@"\u0130" startingAtIndex:0] stringByAppendingString:@" HTTPS://maps.google.com/?q=1,2"];
+    CHECK([[Found(turkish) lowercaseString] isEqualToString:@"https://maps.google.com/?q=1,2"], "letters that grow in lower case don't shift a link: %s", Found(turkish).UTF8String);
+}
+
 // Where resolving a short link may stop following redirects.
 static void TestResolving(void) {
     // Where maps.app.goo.gl/EnxGXTs7ozbQVjMj6?g_st=ic redirects (#20): an address and a feature id, no coordinate.
@@ -182,6 +195,7 @@ int main(void) {
         TestApple();
         TestWazeAndGeo();
         TestTextAndBuild();
+        TestLinksInText();
         TestResolving();
     }
     printf("maplinks_tests: %d checks, %d failures\n", checks, failures);
