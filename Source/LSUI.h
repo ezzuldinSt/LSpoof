@@ -167,6 +167,8 @@ FOUNDATION_EXPORT UIStackView *LSAdaptiveRow(NSArray<UIView *> *views, CGFloat s
 FOUNDATION_EXPORT UILabel *LSPillLabel(NSString *text, UIColor *color);
 // Floating glass panel over the map: soft shadow, LSGlassView inside, content inset on all sides.
 FOUNDATION_EXPORT UIView *LSGlassPanel(UIView *content, CGFloat cornerRadius, CGFloat inset);
+// Takes the glass and shadow away, and gives them back; what stands on it stays.
+FOUNDATION_EXPORT void LSSetPanelGlass(UIView *panel, BOOL shown);
 // Same, as a capsule: glass corners and shadow stay at half the height through layout and
 // Dynamic Type, so no custom capsule subclass is needed. Content is inset on all sides.
 FOUNDATION_EXPORT UIView *LSGlassCapsule(UIView *content, CGFloat inset);

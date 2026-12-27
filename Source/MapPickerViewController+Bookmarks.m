@@ -523,6 +523,14 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
 - (void)setCoordinates:(NSString *)text match:(NSRange)match;
 @end
 @implementation LSSavedRowCell
+// One ground for every state but touched. UIKit's own is darker for a row swiped open, and a cell whose
+// row was deleted that way kept it for the next row.
+- (void)updateConfigurationUsingState:(UICellConfigurationState *)state {
+    [super updateConfigurationUsingState:state];
+    UIBackgroundConfiguration *ground = [UIBackgroundConfiguration.listGroupedCellConfiguration updatedConfigurationForState:state];
+    ground.backgroundColor = state.isHighlighted || state.isSelected ? UIColor.systemGray4Color : LSCardColor();
+    self.backgroundConfiguration = ground;
+}
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
     self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
     if (!self) return nil;
@@ -747,7 +755,7 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
 
 @implementation MapPickerViewController (LSBookmarksUI)
 - (void)buildSavedUI {
-    self.savedTable = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
+    self.savedTable = [[LSSheetTable alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
     self.savedTable.dataSource = self;
     self.savedTable.delegate = self;
     self.savedTable.rowHeight = UITableViewAutomaticDimension;
@@ -1390,6 +1398,7 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
 // Undo toasts sit just above the list's bottom edge, which stays clear of the floating footer.
 // Created on first use: the table only joins the view hierarchy after buildSavedUI.
 - (nullable UIView *)savedToastAnchorView {
+    if (self.sheetShown) return [self toastAnchorView];
     UIView *host = self.savedTable.superview;
     if (!host || ![host isDescendantOfView:self.view]) return nil;
     if (self.savedToastAnchor.superview != host) {

@@ -583,7 +583,7 @@ static char ls_routeRelayKey;
 - (void)accessibilityDecrement { if (self.decrement) self.decrement(); }
 @end
 
-static UIButton *LSTransportButton(NSString *symbol, NSString *label, CGFloat diameter, BOOL prominent) {
+UIButton *LSTransportButton(NSString *symbol, NSString *label, CGFloat diameter, BOOL prominent) {
     UIButtonConfiguration *config = prominent ? UIButtonConfiguration.filledButtonConfiguration : UIButtonConfiguration.grayButtonConfiguration;
     config.image = [UIImage systemImageNamed:symbol];
     config.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration configurationWithPointSize:prominent ? 26 : 20 weight:UIImageSymbolWeightBold];
@@ -1440,7 +1440,13 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     self.routeTripRow = trip;
     self.routeTripCard = LSInsetPanel(trip);
     self.routeTripCard.hidden = YES;
-    self.routeEndpointsPanel = LSRouteCollapsible(LSStack(@[[self buildRecordCard], self.progressPanel, self.routeTripCard, self.routeEndpointsCard], 14));
+    // In the panel over the map, pausing takes the footer's place, and this stands with the trip.
+    self.sheetHold = LSButton(@"Hold here", @"stop.fill", NO);
+    self.sheetHold.accessibilityHint = @"Stops movement and holds the current point.";
+    [self.sheetHold addTarget:self action:@selector(holdHere) forControlEvents:UIControlEventTouchUpInside];
+    self.sheetHold.hidden = YES;
+    self.routeCardsStack = LSStack(@[[self buildRecordCard], self.progressPanel, self.routeTripCard, self.sheetHold, self.routeEndpointsCard], 14);
+    self.routeEndpointsPanel = LSRouteCollapsible(self.routeCardsStack);
 
     // Status card: one line of guidance, progress of the lookup, errors with a way out, and the
     // result. The planner and the map hint already teach, so there is no large empty state.
@@ -1500,6 +1506,8 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
                                     self.buildRouteButton, self.routeRecoveryButton, self.routeToolsWrap], 12);
     [status setCustomSpacing:4 afterView:self.routeStatsWrap];
     UIView *statusCard = LSInsetPanel(status);
+    self.routeStatusCard = statusCard;
+    self.routeStatusStack = status;
 
     // How it plays: path geometry, then speed and motion.
     self.profileSegment = [[UISegmentedControl alloc] initWithItems:@[LSPathName(LSPathTypeAt(0)), LSPathName(LSPathTypeAt(1)), LSPathName(LSPathTypeAt(2))]];
@@ -1553,6 +1561,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     details.axis = UILayoutConstraintAxisVertical;
     details.spacing = 14;
     details.traitsChanged = ^{ [weakSelf restyleRouteOverlays]; };
+    self.routeDetailsStack = details;
     self.routeDetailsPanel = LSRouteCollapsible(details);
 
     // Built each time they open, from the current values, instead of on every refresh.
@@ -2593,9 +2602,9 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 - (NSString *)routeHint {
     BOOL applied = LSSessionController.shared.snapshot.mode != LSSessionModeOff;
     NSString *keeps = applied ? @" The applied session continues until you replace it." : @"";
-    if (!self.startPin && !self.endPin && !self.fetchedRoute) return [@"Choose From and To above, or tap the map. Import takes a map link or a GPX file." stringByAppendingString:keeps];
-    if (self.startPin && !self.endPin) return [@"Now choose To: search above or tap the map." stringByAppendingString:keeps];
-    if (!self.startPin && self.endPin) return [@"Now choose From: search above or tap the map." stringByAppendingString:keeps];
+    if (!self.startPin && !self.endPin && !self.fetchedRoute) return [@"Choose From and To, or tap the map. Import takes a map link or a GPX file." stringByAppendingString:keeps];
+    if (self.startPin && !self.endPin) return [@"Now choose To: search for it or tap the map." stringByAppendingString:keeps];
+    if (!self.startPin && self.endPin) return [@"Now choose From: search for it or tap the map." stringByAppendingString:keeps];
     if (applied) return @"Editing a new route. The applied session continues until you replace it.";
     if (self.fetchedRoute) return @"Route ready. Tap Start route when you’re ready.";
     return self.startPin ? @"Tap Build route to find the streets between your points." : @"Choose From and To. The route builds automatically.";
@@ -4185,6 +4194,8 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     self.saveRouteButton.largeContentTitle = saved ? [NSString stringWithFormat:@"Saved as “%@”", saved.name] : @"Save route";
     self.routeToolsWrap.hidden = self.finishButton.hidden && self.shareButton.hidden;
     [self updateResumeButton];
+    [self trimRouteStatus];
+    [self sheetContentChanged];
 }
 
 - (void)startDraftRoute {
@@ -4212,6 +4223,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
             [self springAppliedMarker];
             // A pin that was tapped or just set stays enlarged, over the line that is played now.
             for (id<MKAnnotation> pin in self.mapView.selectedAnnotations) [self.mapView deselectAnnotation:pin animated:LSMapAnimationsEnabled()];
+            [self setSheetHeight:LSSheetLow animated:YES];
         } else {
             [self setRouteFeedback:@"This route could not be started. Rebuild it and try again." tone:LSRouteToneError];
             [self updateRouteStatus];
@@ -4341,12 +4353,15 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     [self updateRouteTraveled:NO];
     if (show) [self renderInstrumentActive:active complete:complete];
     [self updateResumeButton];
+    [self updatePlayRow];
+    [self sheetContentChanged];
 }
 
 - (void)openRouteEditor {
     self.routeEditorOpen = YES;
     LSHapticSelection();
     [self updatePlayback];
+    [self setSheetHeight:LSSheetFull animated:YES];
     UIButton *from = self.fromButton;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (from.window) UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, from);
@@ -4490,7 +4505,10 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         [gauge.timeLeft setValue:LSTimeLeftText(timeLeft, NO) caption:arrives ? [NSString stringWithFormat:@"left · arrives %@", arrives] : @"left"
                           spoken:LSTimeLeftText(timeLeft, YES)];
         double kmh = engine.currentSpeed * 3.6;
-        [gauge.speedNow setValue:LSSpeedText(kmh) caption:@"now" spoken:LSSpokenSpeed(kmh)];
+        // Without its row of buttons the set speed or the limit stands with the speed.
+        NSString *set = self.sheetPlays ? gauge.speedLabel.text : nil;
+        [gauge.speedNow setValue:LSSpeedText(kmh) caption:set.length ? [NSString stringWithFormat:@"now · %@%@", [set substringToIndex:1].lowercaseString, [set substringFromIndex:1]] : @"now"
+                          spoken:LSSpokenSpeed(kmh)];
         LSSetText(gauge.doneLabel, [NSString stringWithFormat:@"%@ done", LSDistance(covered)]);
         LSSetText(gauge.leftLabel, [NSString stringWithFormat:@"%@ to go", LSDistance(remaining)]);
         if (paused) detail = @"The location stays put until you resume.";
@@ -4504,10 +4522,10 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         LSPlaybackOptions *options = engine.options;
         BOOL recorded = options.recordedPace && route.hasTiming;
         // The speed set for the leg being played: its own, or the route's. Slower and Faster step it.
-        double set = engine.setSpeedKmh;
+        double chosen = engine.setSpeedKmh;
         BOOL legOwn = !recorded && engine.currentLegHasOwnSpeed;
         LSSetText(gauge.speedLabel, recorded ? [NSString stringWithFormat:@"Recorded pace ×%@", LSFormatDecimal(options.paceMultiplier, 2)]
-                                             : [NSString stringWithFormat:legOwn ? @"Set to %@ on this leg" : @"Set to %@", LSSpeedText(set)]);
+                                             : [NSString stringWithFormat:legOwn ? @"Set to %@ on this leg" : @"Set to %@", LSSpeedText(chosen)]);
         gauge.speedLabel.accessibilityLabel = legOwn ? @"Speed on this leg" : @"Speed";
         // At the speed of the road, Slower and Faster say how far under or over it to go.
         BOOL limits = engine.currentLegFollowsRoad;
@@ -4515,10 +4533,10 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
             LSSetText(gauge.speedLabel, LSRoadSpeedText(engine, NO));
             gauge.speedLabel.accessibilityLabel = @"Speed of the road";
         }
-        gauge.speedLabel.accessibilityValue = limits ? LSRoadSpeedText(engine, YES) : recorded ? [NSString stringWithFormat:@"%@ times the recorded pace", LSFormatDecimal(options.paceMultiplier, 2)] : LSSpokenSpeed(set);
+        gauge.speedLabel.accessibilityValue = limits ? LSRoadSpeedText(engine, YES) : recorded ? [NSString stringWithFormat:@"%@ times the recorded pace", LSFormatDecimal(options.paceMultiplier, 2)] : LSSpokenSpeed(chosen);
         BOOL miles = LSUsesMiles();
-        BOOL fastest = recorded ? options.paceMultiplier >= kLSFastestPace - 0.001 : LSNextSpeedKmh(set, 1, miles) <= set + 0.01;
-        BOOL slowest = recorded ? options.paceMultiplier <= kLSSlowestPace + 0.001 : LSNextSpeedKmh(set, -1, miles) >= set - 0.01;
+        BOOL fastest = recorded ? options.paceMultiplier >= kLSFastestPace - 0.001 : LSNextSpeedKmh(chosen, 1, miles) <= chosen + 0.01;
+        BOOL slowest = recorded ? options.paceMultiplier <= kLSSlowestPace + 0.001 : LSNextSpeedKmh(chosen, -1, miles) >= chosen - 0.01;
         if (limits) { fastest = options.limitFactor > 1.499; slowest = options.limitFactor < 0.501; }
         if (gauge.fasterButton.enabled == fastest) gauge.fasterButton.enabled = !fastest;
         if (gauge.slowerButton.enabled == slowest) gauge.slowerButton.enabled = !slowest;
@@ -4526,14 +4544,15 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         gauge.slowerButton.accessibilityValue = slowest ? @"Slowest speed" : nil;
         [gauge setPaused:paused];
         // The footer pauses the route on this tab, unless another draft wants to replace it.
-        [gauge setShowsPlay:route != self.fetchedRoute || self.routeDraftChanged];
+        [gauge setShowsPlay:!self.sheetPlays && (route != self.fetchedRoute || self.routeDraftChanged)];
         [self setTripRowPauseAction:paused ? @"Resume route" : @"Pause route"];
     }
     gauge.speedNow.hidden = complete;
     if (gauge.arrivalRow.hidden == complete) gauge.arrivalRow.hidden = !complete;
-    if (gauge.headingLabel.hidden == complete) gauge.headingLabel.hidden = !complete;
+    BOOL plays = self.sheetPlays, heading = complete || plays, buttons = !complete && !plays;
+    if (gauge.headingLabel.hidden == heading) gauge.headingLabel.hidden = !heading;
     gauge.leftLabel.hidden = complete;
-    if (gauge.transport.hidden != complete) gauge.transport.hidden = complete;
+    if (gauge.transport.hidden == buttons) gauge.transport.hidden = !buttons;
     // Between Slower and Faster it goes with their row. Hidden by itself, it would leave two buttons
     // of a fixed width to fill the card, and the card shrank to them.
     gauge.speedLabel.hidden = complete && gauge.speedLabel.superview != gauge.transportRow;

@@ -432,10 +432,9 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
 @end
 
 @interface MapPickerViewController () <MKMapViewDelegate, CLLocationManagerDelegate, UITableViewDataSource, UITableViewDelegate, UIGestureRecognizerDelegate>
-@property (nonatomic, strong) UIView *chromeView;
 @property (nonatomic, strong) UIStackView *statusStack;
-@property (nonatomic, strong) UIView *footerView;
-@property (nonatomic, strong) UIStackView *panelsStack;
+@property (nonatomic, strong) UIStackView *chromeStack, *headerRow, *footerStack;
+@property (nonatomic, strong, nullable) NSLayoutConstraint *statusProgressEnd;
 @property (nonatomic, strong) UIView *mapControls;
 @property (nonatomic, strong) UIView *realSeparator;
 @property (nonatomic, strong) MKCompassButton *compassButton;
@@ -445,23 +444,12 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
 @property (nonatomic, strong) UILabel *mapStateTitle;
 @property (nonatomic, strong) UIActivityIndicatorView *mapStateSpinner;
 @property (nonatomic, strong) NSLayoutConstraint *mapGuideTop;
-@property (nonatomic, strong) NSLayoutConstraint *mapGuideToCard;
-@property (nonatomic, strong) NSLayoutConstraint *mapGuideToBottom;
-@property (nonatomic, strong) NSLayoutConstraint *mapMinimumVisible;
-@property (nonatomic, strong) NSLayoutConstraint *cardBottom;
-@property (nonatomic, strong) NSLayoutConstraint *savedBottom;
-@property (nonatomic, strong) NSLayoutConstraint *scrollTop;
-@property (nonatomic, strong) NSLayoutConstraint *scrollBottom;
-// Landscape on a phone: the header, the place card, the planner and Saved share a side panel on
-// the leading edge, the map fills the rest and the footer floats at its bottom.
-@property (nonatomic) BOOL sideLayout;
 @property (nonatomic, strong) NSMutableArray<NSLayoutConstraint *> *columnLayout;
 @property (nonatomic, copy) NSArray<NSLayoutConstraint *> *sideConstraints;
 @property (nonatomic, strong) NSLayoutConstraint *sideWidth;
 @property (nonatomic, strong) NSLayoutConstraint *sideGuideBottom;
 @property (nonatomic, strong) UILayoutGuide *sideGuide;
 @property (nonatomic, strong) UIScrollView *sideScroll;
-@property (nonatomic, strong) UIStackView *sideStack;
 @property (nonatomic, strong) UIStackView *statusLine;
 @property (nonatomic, strong) UIStackView *placeStatusRow;
 @property (nonatomic, strong) UIImageView *placeStatusIcon;
@@ -475,18 +463,17 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
 @property (nonatomic, strong) UIButton *joystickButton;
 @property (nonatomic) NSInteger statusMode;
 @property (nonatomic) BOOL locationHintDone;
-@property (nonatomic) BOOL didInitialMapFit;
 @property (nonatomic) BOOL placeApplied;
 @property (nonatomic) BOOL pendingApplyRipple;
 @property (nonatomic) BOOL savedHeaderDirty;
 @property (nonatomic) CGFloat savedHeaderWidth;
 @property (nonatomic) NSUInteger copyRevision;
-@property (nonatomic, strong) UIStackView *footerPrimaryRow;
-@property (nonatomic, weak) NSLayoutConstraint *scheduleButtonHeight;
+@property (nonatomic, weak) NSLayoutConstraint *scheduleButtonHeight, *scheduleButtonWidth;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, UIColor *> *puckColors;
 @property (nonatomic, strong) LSProgressCapsule *statusProgress;
 @property (nonatomic, strong) UIStackView *statusChipRow;
 @property (nonatomic) BOOL locationShown;          // The Location map was fitted once.
+@property (nonatomic) BOOL leftRouteFitted;        // The whole route was in sight when Route was left.
 @property (nonatomic) CLLocationCoordinate2D lookedAt; // In the middle of the free map when its tab was left.
 @property (nonatomic) NSTimeInterval appliedAt;    // System uptime of the last Apply.
 @property (nonatomic) BOOL footerShown;
@@ -517,6 +504,11 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     if (store.hasStoredCoordinate && !passing) [self selectStoredSpot];
     [self buildInterface];
     [self restoreRoute];
+    // Nothing planned yet: the places are what matters.
+    self.sheetRest = self.fetchedRoute || passing ? LSSheetLow : LSSheetHalf;
+    self.sheetHeight = self.sheetRest;
+    [self leaveSheetOfTab:LSPickerTabRoute];
+    [self enterSheetOfTab:self.tab];
     [self updateWorkspace];
     [self refreshSession];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(sessionChanged:) name:LSSessionDidChangeNotification object:LSSessionController.shared];
@@ -639,6 +631,8 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     // Required hugging would fight the full-width fill.
     [self.scheduleButton setContentHuggingPriority:large ? UILayoutPriorityDefaultLow : UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     self.scheduleButtonHeight.priority = large ? UILayoutPriorityDefaultLow : 999;
+    // In a row of its own the icon's width would hold the whole footer narrow.
+    self.scheduleButtonWidth.priority = large ? UILayoutPriorityDefaultLow : 999;
     UIButtonConfiguration *clock = self.scheduleButton.configuration;
     clock.title = large ? @"Schedule" : nil;
     self.scheduleButton.configuration = clock;
@@ -682,6 +676,8 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     };
     self.brandLabel.userInteractionEnabled = YES;
     [self.brandLabel addInteraction:[[UIContextMenuInteraction alloc] initWithDelegate:self.heldMenu]];
+    self.appliedLabel.userInteractionEnabled = YES;
+    [self.appliedLabel addInteraction:[[UIContextMenuInteraction alloc] initWithDelegate:self.heldMenu]];
     self.statusProgress = [[LSProgressCapsule alloc] initWithFrame:CGRectZero];
     self.statusProgress.hidden = YES;
     [self.brandLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
@@ -711,18 +707,19 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     UIStackView *buttons = LSRow(@[settings, close], 8);
     UIStackView *header = LSRow(@[self.statusStack, buttons], 10);
     header.alignment = UIStackViewAlignmentTop;
+    self.headerRow = header;
     self.tabs = [[UISegmentedControl alloc] initWithItems:@[@"Location", @"Route", @"Saved"]];
     self.tabs.translatesAutoresizingMaskIntoConstraints = NO;
     self.tabs.selectedSegmentIndex = 0;
     self.tabs.accessibilityLabel = @"Workspace";
     [self.tabs.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
     [self.tabs addTarget:self action:@selector(tabChanged) forControlEvents:UIControlEventValueChanged];
-    UIStackView *stack = LSStack(@[header, self.tabs], 12);
+    UIStackView *stack = LSStack(@[header], 12);
+    self.chromeStack = stack;
     [stack addSubview:self.statusProgress];
     [NSLayoutConstraint activateConstraints:@[
         [self.statusProgress.leadingAnchor constraintEqualToAnchor:stack.leadingAnchor constant:2],
-        [self.statusProgress.trailingAnchor constraintEqualToAnchor:stack.trailingAnchor constant:-2],
-        [self.statusProgress.bottomAnchor constraintEqualToAnchor:self.tabs.topAnchor constant:-4]
+        [self.statusProgress.trailingAnchor constraintEqualToAnchor:stack.trailingAnchor constant:-2]
     ]];
     UIView *chrome = LSGlassPanel(stack, LSRadiusL, 14);
     chrome.translatesAutoresizingMaskIntoConstraints = NO;
@@ -733,7 +730,6 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     self.columnLayout = [NSMutableArray array];
     self.scroll = [[UIScrollView alloc] init];
     self.scroll.translatesAutoresizingMaskIntoConstraints = NO;
-    self.scroll.alwaysBounceVertical = YES;
     self.scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     // The map runs under the floating header and footer; insets follow them by hand.
     self.scroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
@@ -747,46 +743,39 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     // Fill, not centre: every card spans the column. The column's side margins (zero on
     // Location, where the map runs edge to edge) are set in layoutFloatingSurfaces. A centred
     // stack sized the cards by their content and squeezed them into a narrow strip.
-    self.contentStack = LSStack(@[self.mapContainer, self.panelsStack], 0);
+    self.contentStack = LSStack(@[self.mapContainer], 0);
     self.contentStack.layoutMarginsRelativeArrangement = YES;
     self.contentStack.directionalLayoutMargins = NSDirectionalEdgeInsetsZero;
     [self.scroll addSubview:self.contentStack];
     [self buildSavedUI];
     self.savedTable.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:self.savedTable];
     UIView *chrome = [self buildChrome];
     [self.view addSubview:chrome];
     [self buildFooter];
+    [self buildSheet];
+    [self.footerStack insertArrangedSubview:self.playRow atIndex:0];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
-    self.savedBottom = [self.savedTable.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor];
-    // Location: the map runs under the floating header and footer. Route: the content scrolls
-    // between them and never shows behind or around them (constants set with the layout).
-    self.scrollTop = [self.scroll.topAnchor constraintEqualToAnchor:self.view.topAnchor];
-    self.scrollBottom = [self.scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor];
-    NSArray<NSLayoutConstraint *> *savedColumn = @[
-        [self.savedTable.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
-        [self.savedTable.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor]
-    ];
     [self.columnLayout addObjectsFromArray:LSColumnConstraints(chrome, safe)];
-    [self.columnLayout addObjectsFromArray:savedColumn];
     NSMutableArray<NSLayoutConstraint *> *constraints = [NSMutableArray arrayWithArray:self.columnLayout];
     [constraints addObjectsFromArray:@[
         [chrome.topAnchor constraintEqualToAnchor:safe.topAnchor constant:14],
-        self.scrollTop, self.scrollBottom,
+        // The map runs under the header and the panel on every tab.
+        [self.scroll.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [self.scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
         [self.scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [self.contentStack.topAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.topAnchor],
         [self.contentStack.leadingAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.leadingAnchor],
         [self.contentStack.trailingAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.trailingAnchor],
         [self.contentStack.bottomAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.bottomAnchor],
-        [self.contentStack.widthAnchor constraintEqualToAnchor:self.scroll.frameLayoutGuide.widthAnchor],
-        [self.savedTable.topAnchor constraintEqualToAnchor:chrome.bottomAnchor constant:6],
-        self.savedBottom
+        [self.contentStack.widthAnchor constraintEqualToAnchor:self.scroll.frameLayoutGuide.widthAnchor]
     ]];
     [NSLayoutConstraint activateConstraints:constraints];
     // The overlays pin to the view's safe area, so the map has to be in the hierarchy first.
     [self installMapOverlays];
     [self installSideLayout];
+    [self placeTabsForSide:NO];
+    [self arrangePanelsForSide:NO];
     [self contentSizeChanged:nil];
 }
 // The landscape side panel: a guide under the header, a scroll view for the planner, and the
@@ -848,26 +837,21 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
 }
 - (void)applySideLayout:(BOOL)side {
     if (!self.sideConstraints) return;
+    [self leaveSheetOfTab:self.tab];
     self.sideLayout = side;
-    // Off first, so the two layouts never fight for a moment. The map stops ending at the place
-    // card before the card moves into the panel.
-    if (side) [self setMapGuideForLocation:NO];
-    if (side) {
-        [NSLayoutConstraint deactivateConstraints:self.columnLayout];
-        [NSLayoutConstraint activateConstraints:self.sideConstraints];
-    } else {
-        [NSLayoutConstraint deactivateConstraints:self.sideConstraints];
-        [NSLayoutConstraint activateConstraints:self.columnLayout];
-    }
-    // The planner moves into the panel and back; the map stays where it is.
-    UIStackView *home = side ? self.sideStack : self.contentStack;
-    if (self.panelsStack.superview != home) {
-        [self.panelsStack removeFromSuperview];
-        [home addArrangedSubview:self.panelsStack];
-    }
-    self.panelsStack.directionalLayoutMargins = side ? NSDirectionalEdgeInsetsMake(12, 12, 12, 12) : NSDirectionalEdgeInsetsMake(14, 0, 24, 0);
+    // Off first, so the two layouts never fight for a moment. What the panel holds moves in between;
+    // the map stays where it is.
+    [NSLayoutConstraint deactivateConstraints:side ? self.columnLayout : self.sideConstraints];
+    [self placeTabsForSide:side];
+    [self arrangePanelsForSide:side];
+    [NSLayoutConstraint activateConstraints:side ? self.sideConstraints : self.columnLayout];
+    [self enterSheetOfTab:self.tab];
     [self applyStatusLineLayout];
     [self applyWorkspaceLayout];
+    [self updateStatusForSnapshot:LSSessionController.shared.snapshot];
+    [self updatePlayback];
+    [self updateFooter];
+    if (self.routeFitted) [self keepMapClearOfSheet:kCLLocationCoordinate2DInvalid];
 }
 - (void)applyStatusLineLayout {
     BOOL large = UIContentSizeCategoryIsAccessibilityCategory(self.traitCollection.preferredContentSizeCategory);
@@ -876,6 +860,20 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     self.statusLine.spacing = self.sideLayout ? 2 : 6;
     self.statusChipRow.axis = large ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
     self.statusChipRow.alignment = large ? UIStackViewAlignmentLeading : UIStackViewAlignmentCenter;
+}
+// Upright the tabs stand at the bottom, within reach of a thumb; beside the side panel in its header.
+- (void)placeTabsForSide:(BOOL)side {
+    UIStackView *home = side ? self.chromeStack : self.footerStack;
+    self.statusProgressEnd.active = NO;
+    if (self.tabs.superview != home) {
+        [self.tabs removeFromSuperview];
+        [home addArrangedSubview:self.tabs];
+    }
+    // A playing route's progress lies in the gap above the tabs, or along the header's lower edge.
+    self.statusProgressEnd = side ? [self.statusProgress.bottomAnchor constraintEqualToAnchor:self.tabs.topAnchor constant:-4]
+                                  : [self.statusProgress.bottomAnchor constraintEqualToAnchor:self.chromeStack.bottomAnchor constant:8];
+    self.statusProgressEnd.active = YES;
+    self.footerKey = nil;
 }
 - (void)buildFooter {
     self.primaryButton = LSButton(@"Apply location", @"checkmark.circle.fill", YES);
@@ -912,7 +910,9 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     self.scheduleButton.configuration = clock;
     for (NSLayoutConstraint *constraint in self.scheduleButton.constraints) {
         // The 44 pt size from LSPlainIconButton, not UIKit's own content-size constraints.
-        if (constraint.firstItem == self.scheduleButton && constraint.firstAttribute == NSLayoutAttributeHeight && !constraint.secondItem && constraint.priority == 999) self.scheduleButtonHeight = constraint;
+        if (constraint.firstItem != self.scheduleButton || constraint.secondItem || constraint.priority != 999) continue;
+        if (constraint.firstAttribute == NSLayoutAttributeHeight) self.scheduleButtonHeight = constraint;
+        if (constraint.firstAttribute == NSLayoutAttributeWidth) self.scheduleButtonWidth = constraint;
     }
     [self buildScheduleBadge];
     self.scheduleButton.accessibilityHint = @"Start this location or route later, and turn it off at a set time.";
@@ -922,6 +922,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     primaryRow.alignment = UIStackViewAlignmentCenter;
     self.footerPrimaryRow = primaryRow;
     UIStackView *stack = LSStack(@[primaryRow, self.playbackRow], 10);
+    self.footerStack = stack;
     UIView *footer = LSGlassPanel(stack, 26 + 12, 12);
     footer.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:footer];
@@ -1019,8 +1020,9 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     self.realNoticeLabel = LSLabel(@"", UIFontTextStyleFootnote);
     self.realNoticeLabel.textColor = UIColor.secondaryLabelColor;
     self.realNoticeLabel.hidden = YES;
-    UIStackView *stack = LSStack(@[search, info, self.locationActions, self.realNoticeLabel], 14);
-    [stack setCustomSpacing:16 afterView:search];
+    self.placeInfo = info;
+    // The place first, then what to do with it: the panel's low height ends below the name.
+    UIStackView *stack = LSStack(@[info, search, self.locationActions, self.realNoticeLabel], 14);
     stack.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(16, 16, 16, 16);
     stack.layoutMarginsRelativeArrangement = YES;
     // The card is as tall as its content and scrolls inside itself when there is less room
@@ -1043,6 +1045,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     UIView *card = LSGlassPanel(cardScroll, LSRadiusL, 0);
     card.translatesAutoresizingMaskIntoConstraints = NO;
     self.locationDetails = card;
+    self.placeScroll = cardScroll;
     [self installPlaceActions];
 }
 - (void)installPlaceActions {
@@ -1154,16 +1157,11 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     UIView *container = self.mapContainer;
     UILayoutGuide *guide = self.mapVisibleGuide;
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
-    for (UIView *overlay in @[self.mapControls, self.mapHintView, self.mapStateView, self.locationDetails]) [container addSubview:overlay];
+    for (UIView *overlay in @[self.mapControls, self.mapHintView, self.mapStateView]) [container addSubview:overlay];
     self.mapGuideTop = [guide.topAnchor constraintEqualToAnchor:container.topAnchor constant:150];
     self.mapGuideToBottom = [guide.bottomAnchor constraintEqualToAnchor:container.bottomAnchor constant:-12];
-    self.mapGuideToCard = [guide.bottomAnchor constraintEqualToAnchor:self.locationDetails.topAnchor constant:-kLSFloatGap];
-    // The place card floats over the map; with very large text the map grows (and scrolls)
-    // rather than shrinking to nothing behind it.
-    self.mapMinimumVisible = [guide.heightAnchor constraintGreaterThanOrEqualToConstant:150];
-    self.cardBottom = [self.locationDetails.bottomAnchor constraintEqualToAnchor:container.bottomAnchor constant:-120];
     // Clear of the Maps logo and legal link in the bottom corners.
-    NSLayoutConstraint *hintWidth = [self.mapHintView.widthAnchor constraintLessThanOrEqualToAnchor:guide.widthAnchor constant:-128];
+    NSLayoutConstraint *hintWidth = [self.mapHintView.widthAnchor constraintLessThanOrEqualToAnchor:guide.widthAnchor constant:-156];
     hintWidth.priority = 999;
     NSLayoutConstraint *stateWidth = [self.mapStateView.widthAnchor constraintLessThanOrEqualToAnchor:guide.widthAnchor constant:-24];
     stateWidth.priority = 999;
@@ -1191,13 +1189,8 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
         [self.mapStateView.centerXAnchor constraintEqualToAnchor:guide.centerXAnchor],
         [self.mapStateView.topAnchor constraintGreaterThanOrEqualToAnchor:guide.topAnchor],
         [self.mapStateView.widthAnchor constraintLessThanOrEqualToConstant:340],
-        stateWidth, stateCenter,
-        self.cardBottom
+        stateWidth, stateCenter
     ]];
-    NSArray<NSLayoutConstraint *> *cardColumn = LSColumnConstraints(self.locationDetails, safe);
-    [self.columnLayout addObjectsFromArray:cardColumn];
-    [self.columnLayout addObject:self.cardBottom];
-    [NSLayoutConstraint activateConstraints:cardColumn];
     [self installCompass];
 }
 - (void)installCompass {
@@ -1272,7 +1265,6 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     CGSize size = self.view.bounds.size;
     CGFloat height = size.height;
     if (height <= 0 || !self.chromeView.superview || !self.mapGuideTop) return;
-    BOOL location = self.tab == LSPickerTabLocation;
     UIEdgeInsets safe = self.view.safeAreaInsets;
     // A phone on its side has no room for a header, a card and a footer stacked over the map,
     // so they move into a side panel and the map fills the rest.
@@ -1287,39 +1279,24 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
         LSSetConstant(self.sideWidth, MIN(380, MAX(330, floor((usable - 36) / 2))));
     }
     LSSetConstant(self.sideGuideBottom, -edge);
-    LSSetConstant(self.cardBottom, -MAX(bottom, safe.bottom + 12));
-    LSSetConstant(self.savedBottom, side ? -edge : -bottom);
-    LSSetConstant(self.mapMinimumVisible, height < 500 ? 90 : 150);
-    // Location (and the side layout): the map is the whole sheet, under the floating surfaces.
-    // Route: the scroll view sits between the header and the footer, so nothing scrolls behind
-    // the header, peeks out around it or shows below the footer buttons.
-    BOOL fullMap = location || side;
-    LSSetConstant(self.scrollTop, fullMap ? 0 : top);
-    LSSetConstant(self.scrollBottom, fullMap ? 0 : -bottom);
-    LSSetConstant(self.mapGuideTop, side ? safe.top + 12 : (location ? top : 12));
-    LSSetConstant(self.mapGuideToBottom, side ? -MAX(bottom, edge) : -12);
-    // Route: the map is a card in the same column as the planner below it.
-    CGFloat column = MAX(16, (size.width - kLSColumnWidth) / 2);
-    CGFloat leading = fullMap ? 0 : MAX(column, safe.left + 16), trailing = fullMap ? 0 : MAX(column, safe.right + 16);
-    NSDirectionalEdgeInsets margins = NSDirectionalEdgeInsetsMake(0, leading, 0, trailing);
-    NSDirectionalEdgeInsets current = self.contentStack.directionalLayoutMargins;
-    if (current.leading != margins.leading || current.trailing != margins.trailing) self.contentStack.directionalLayoutMargins = margins;
-    CGFloat available = height - (fullMap ? 0 : top + bottom);
-    LSSetConstant(self.mapHeight, fullMap ? height : MIN(400, MAX(220, available * 0.45)));
-    // With the footer hidden the content still clears the home indicator.
-    UIEdgeInsets inset = UIEdgeInsetsMake(0, 0, MAX(side ? 0 : self.keyboardCover, fullMap || bottom > 0 ? 0 : safe.bottom), 0);
-    if (!UIEdgeInsetsEqualToEdgeInsets(self.scroll.contentInset, inset)) self.scroll.contentInset = inset;
-    UIEdgeInsets indicators = location && !side ? UIEdgeInsetsMake(top, 0, bottom, 0) : UIEdgeInsetsZero;
-    if (!UIEdgeInsetsEqualToEdgeInsets(self.scroll.verticalScrollIndicatorInsets, indicators)) self.scroll.verticalScrollIndicatorInsets = indicators;
+    LSSetConstant(self.savedBottom, -edge);
+    LSSetConstant(self.mapGuideTop, side ? safe.top + 12 : top);
+    if (side) LSSetConstant(self.mapGuideToBottom, -MAX(bottom, edge));
+    LSSetConstant(self.mapHeight, height);
+    UIEdgeInsets inset = UIEdgeInsetsMake(0, 0, side ? 0 : self.keyboardCover, 0);
+    if (!UIEdgeInsetsEqualToEdgeInsets(self.sheetScroll.contentInset, inset)) self.sheetScroll.contentInset = inset;
+    [self placeSheet];
 }
 // Typing a speed: the planner can scroll clear of the keyboard, and the field comes into sight.
 - (void)keyboardMoved:(NSNotification *)note {
     self.keyboardFrame = [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    if (self.savedFilterField.isFirstResponder && self.sheetShown && self.sheetHeight != LSSheetFull) [self setSheetHeight:LSSheetFull animated:YES];
     [self makeRoomForKeyboard];
 }
 - (void)makeRoomForKeyboard {
-    UIScrollView *scroll = self.sideLayout ? self.sideScroll : self.scroll;
+    UIScrollView *scroll = self.sideLayout ? self.sideScroll : self.sheetScroll;
     UIView *field = self.speedView;
+    if (self.speedView.typing && self.sheetShown && self.sheetHeight != LSSheetFull) [self setSheetHeight:LSSheetFull animated:YES];
     CGFloat cover = 0;
     if (field.window && self.speedView.typing && !CGRectIsEmpty(self.keyboardFrame)) {
         CGRect keyboard = [self.view convertRect:self.keyboardFrame fromCoordinateSpace:field.window.screen.coordinateSpace];
@@ -1333,7 +1310,8 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
 }
 - (void)mapContainerDidLayout {
     UIEdgeInsets margins = [self mapObscuredInsets];
-    if (!UIEdgeInsetsEqualToEdgeInsets(self.mapView.layoutMargins, margins)) self.mapView.layoutMargins = margins;
+    // Changed within an animation, MapKit counts the old and the new margins in the next fit.
+    if (!UIEdgeInsetsEqualToEdgeInsets(self.mapView.layoutMargins, margins)) [UIView performWithoutAnimation:^{ self.mapView.layoutMargins = margins; }];
     [self performInitialMapFit];
 }
 - (UIEdgeInsets)mapObscuredInsets {
@@ -1360,6 +1338,8 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     CGFloat across = own.left + own.right + padding.left + padding.right, down = own.top + own.bottom + padding.top + padding.bottom;
     if (size.width < 1 || across > size.width - 60 || down > size.height - 60) padding = UIEdgeInsetsMake(24, 24, 24, 24);
     [self.mapView setVisibleMapRect:rect edgePadding:padding animated:motion];
+    self.routeFitted = self.tab == LSPickerTabRoute && self.routePolyline && MKMapRectEqualToRect(rect, self.routePolyline.boundingMapRect);
+    self.routeFittedAt = NSProcessInfo.processInfo.systemUptime;
 }
 - (void)focusMapOnCoordinate:(CLLocationCoordinate2D)coordinate meters:(double)meters animated:(BOOL)animated {
     if (!CLLocationCoordinate2DIsValid(coordinate)) return;
@@ -1395,11 +1375,12 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     return CGPointMake(CGRectGetMidX(visible), CGRectGetMidY(visible));
 }
 - (void)centerMapOn:(CLLocationCoordinate2D)coordinate animated:(BOOL)animated {
+    self.routeFitted = NO;
     CGPoint point = [self.mapView convertCoordinate:coordinate toPointToView:self.mapView];
     [self moveMapPoint:point to:[self middleOfFreeMap] animated:animated];
 }
 - (void)performInitialMapFit {
-    if (self.didInitialMapFit || self.tab == LSPickerTabSaved) return;
+    if (self.didInitialMapFit) return;
     if (CGRectGetWidth(self.mapView.bounds) < 1 || CGRectGetHeight(self.mapVisibleGuide.layoutFrame) < 1) return;
     self.didInitialMapFit = YES;
     self.locationShown = self.tab == LSPickerTabLocation;
@@ -1628,6 +1609,8 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     [self updatePlaceStatus];
     [self updateRadiusPreview];
     [self updateFooter];
+    // A longer name takes more lines.
+    [self sheetContentChanged];
 }
 - (void)renderEmptyPlace {
     self.placeLabel.text = @"Choose a location";
@@ -1661,12 +1644,12 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     if ([marker isKindOfClass:MKMarkerAnnotationView.class]) marker.glyphImage = [UIImage systemImageNamed:applied ? @"checkmark" : @"mappin"];
 }
 - (void)syncMapWorkspace {
-    BOOL location = self.tab == LSPickerTabLocation, route = self.tab == LSPickerTabRoute;
+    BOOL route = self.tab == LSPickerTabRoute;
     NSMutableArray *pins = [NSMutableArray arrayWithArray:@[self.pin ?: NSNull.null, self.startPin ?: NSNull.null, self.endPin ?: NSNull.null]];
     [pins addObjectsFromArray:self.routeStops ?: @[]];
     for (MKPointAnnotation *pin in pins) {
         if (![pin isKindOfClass:MKPointAnnotation.class]) continue;
-        BOOL visible = pin == self.pin ? location : route;
+        BOOL visible = pin == self.pin ? !route : route;
         if (visible && ![self.mapView.annotations containsObject:pin]) [self.mapView addAnnotation:pin];
         else if (!visible) [self.mapView removeAnnotation:pin];
     }
@@ -1674,15 +1657,6 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
         if (route && ![self.mapView.overlays containsObject:self.routePolyline]) [self.mapView addOverlay:self.routePolyline];
         else if (!route) [self.mapView removeOverlay:self.routePolyline];
     }
-}
-- (void)setMapGuideForLocation:(BOOL)location {
-    if (self.mapGuideToCard.active == location && self.mapGuideToBottom.active == !location) return;
-    // Off first, so the two never fight for a moment.
-    self.mapGuideToCard.active = NO;
-    self.mapGuideToBottom.active = NO;
-    self.mapMinimumVisible.active = location;
-    if (location) self.mapGuideToCard.active = YES;
-    else self.mapGuideToBottom.active = YES;
 }
 - (void)updateWorkspace {
     BOOL location = self.tab == LSPickerTabLocation, route = self.tab == LSPickerTabRoute, saved = self.tab == LSPickerTabSaved;
@@ -1715,19 +1689,17 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
 }
 // What depends on both the tab and the layout (portrait column or landscape side panel).
 - (void)applyWorkspaceLayout {
-    BOOL location = self.tab == LSPickerTabLocation, route = self.tab == LSPickerTabRoute, saved = self.tab == LSPickerTabSaved;
     BOOL side = self.sideLayout;
-    // Beside the side panel the map stays in view on every tab, Saved included.
-    self.mapContainer.hidden = saved && !side;
-    self.scroll.hidden = saved && !side;
-    self.scroll.alwaysBounceVertical = !location && !side;
-    self.sideScroll.hidden = !(side && route);
-    // On Route in portrait the map is a card like the planner below it; otherwise it runs edge
-    // to edge. In the side panel, Saved is a rounded sheet like the planner.
-    self.mapContainer.layer.cornerRadius = route && !side ? LSRadiusM : 0;
+    self.sideScroll.hidden = !(side && self.tab == LSPickerTabRoute);
+    self.sheetScroll.hidden = self.tab == LSPickerTabSaved;
+    // The footer is the lower end of the panel, so its own glass goes.
+    self.sheet.hidden = !self.sheetShown;
+    self.sheetFooterDrag.enabled = self.sheetShown;
+    LSSetPanelGlass(self.footerView, !self.sheetShown);
+    self.headerRow.alignment = self.sheetShown ? UIStackViewAlignmentCenter : UIStackViewAlignmentTop;
+    // In the side panel, Saved is a rounded sheet like the planner.
     self.savedTable.layer.cornerRadius = side ? LSRadiusL : 0;
     self.savedTable.layer.cornerCurve = kCACornerCurveContinuous;
-    [self setMapGuideForLocation:location && !side];
 }
 - (void)updateMapHint {
     BOOL location = self.tab == LSPickerTabLocation;
@@ -1777,21 +1749,30 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     if (mapSeen) self.lookedAt = [self.mapView convertPoint:[self middleOfFreeMap] toCoordinateFromView:self.mapView];
     if (tab != self.tab) { [self finishDrawing]; [self.speedView endEditing:YES]; }
     [self cancelDirections];
+    BOOL wasFitted = self.routeFitted;
+    [self leaveSheetOfTab:previous];
     self.tab = tab;
+    [self enterSheetOfTab:tab];
     if (self.tabs.selectedSegmentIndex != tab) self.tabs.selectedSegmentIndex = tab;
     [self updateWorkspace];
     [self updateRealLocation];
     [self.scroll setContentOffset:CGPointZero animated:NO];
     [self.sideScroll setContentOffset:CGPointZero animated:NO];
+    [self.sheetScroll setContentOffset:CGPointZero animated:NO];
+    if (self.sheetShown && self.sheetHeight != LSSheetFull) [self.savedTable setContentOffset:CGPointZero animated:NO];
     [self revealWorkspaceFrom:animated ? previous : tab];
-    if (tab != previous) [self keepLookingAtSamePlace];
+    if (previous == LSPickerTabRoute && tab != previous) self.leftRouteFitted = wasFitted;
+    if (tab == LSPickerTabRoute && tab != previous && self.leftRouteFitted && self.routePolyline) {
+        [self.view layoutIfNeeded];
+        [self focusMapOnRect:self.routePolyline.boundingMapRect animated:YES];
+    } else if (tab != previous) [self keepLookingAtSamePlace];
     if (tab == LSPickerTabLocation && !self.locationShown) [self showSelectionClearOfCard];
 }
-// The map has another size on each tab; what was in the middle of its free part stays there.
+// The panel has another height on each tab; what was in the middle of the free map stays there.
 - (void)keepLookingAtSamePlace {
     if (!self.didInitialMapFit || self.mapContainer.isHidden || !CLLocationCoordinate2DIsValid(self.lookedAt)) return;
     [self.view layoutIfNeeded];
-    [self centerMapOn:self.lookedAt animated:NO];
+    [self centerMapOn:self.lookedAt animated:YES];
 }
 // The picker can open on Route, which fits the map to the route. The first look at Location then
 // brings its pin into the part of the map that the place card leaves free.
@@ -1817,7 +1798,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
             view.alpha = 0;
             if (motion) view.transform = CGAffineTransformMakeTranslation(0, 14);
         }
-        // New map height and insets are set now so the spring below carries them.
+        // New insets are set now so the spring below carries them.
         [self layoutFloatingSurfaces];
         LSAnimate(^{
             for (UIView *view in incoming) { view.alpha = 1; view.transform = CGAffineTransformIdentity; }
@@ -1859,10 +1840,12 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
             NSString *label = [NSString stringWithFormat:@"%@. %@", self.appliedPin.title, LSCoordinateText(snapshot.location.coordinate)];
             if (![puck.accessibilityLabel isEqualToString:label]) puck.accessibilityLabel = label;
         }
-        // Keep the moving point in the uncovered part of the map while watching a route play.
-        if (mode == LSSessionModeMoving && self.tab == LSPickerTabRoute && !self.mapContainer.isHidden && !self.isDrawingPath) {
+        // Keep the moving point in the uncovered part of the map while watching a route play. With the
+        // whole route in sight that is anywhere in it, and centering would cut a fit on its way short.
+        BOOL fitting = self.routeFitted && NSProcessInfo.processInfo.systemUptime - self.routeFittedAt < 1;
+        if (mode == LSSessionModeMoving && self.tab == LSPickerTabRoute && !self.mapContainer.isHidden && !self.isDrawingPath && !fitting) {
             CGRect visible = UIEdgeInsetsInsetRect(self.mapView.bounds, [self mapObscuredInsets]);
-            CGRect comfortable = CGRectInset(visible, visible.size.width * 0.1, visible.size.height * 0.1);
+            CGRect comfortable = self.routeFitted ? visible : CGRectInset(visible, visible.size.width * 0.1, visible.size.height * 0.1);
             CGPoint point = [self.mapView convertCoordinate:snapshot.location.coordinate toPointToView:self.mapView];
             if (!CGRectIsEmpty(comfortable) && !CGRectContainsPoint(comfortable, point)) [self centerMapOn:snapshot.location.coordinate animated:YES];
         }
@@ -1922,8 +1905,13 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
         self.statusStack.accessibilityTraits = mode == LSSessionModeMoving ? UIAccessibilityTraitUpdatesFrequently : UIAccessibilityTraitNone;
     }
     BOOL numbers = playing && self.tab != LSPickerTabRoute;
-    if (numbers && ![self.appliedLabel.text isEqualToString:left]) self.appliedLabel.text = left;
-    LSSetHidden(self.appliedLabel, !numbers, animated);
+    // Over the map with the panel the header is one line: the state and the held place.
+    BOOL beside = self.sheetShown && mode == LSSessionModeStatic && location;
+    NSString *besideText = numbers ? left : title;
+    if ((numbers || beside) && ![self.appliedLabel.text isEqualToString:besideText]) self.appliedLabel.text = besideText;
+    self.appliedLabel.textColor = beside ? UIColor.labelColor : UIColor.secondaryLabelColor;
+    LSSetHidden(self.appliedLabel, !numbers && !beside, animated);
+    LSSetHidden(self.brandLabel, self.sheetShown, animated);
     if (numbers) {
         if (![self.statusProgress.fillColor isEqual:color]) self.statusProgress.fillColor = color;
         // Starts from where the route is, not with a sweep from zero.
@@ -2040,7 +2028,8 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     BOOL routeReady = self.fetchedRoute && !self.directions;
     // This runs on every playback refresh; rebuilding configurations and menus each time
     // relaid out the whole sheet.
-    NSString *key = [NSString stringWithFormat:@"%ld|%ld|%d%d%d%d%d", (long)mode, (long)self.tab, controlsCurrentRoute, replay, applied, routeReady, self.hasSelection];
+    BOOL sheetPlays = self.sheetPlays;
+    NSString *key = [NSString stringWithFormat:@"%ld|%ld|%d%d%d%d%d%d%d", (long)mode, (long)self.tab, controlsCurrentRoute, replay, applied, routeReady, self.hasSelection, sheetPlays, self.sideLayout];
     if ([key isEqualToString:self.footerKey]) return;
     self.footerKey = key;
     NSString *title, *symbol;
@@ -2081,20 +2070,27 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     // Rows spring in and out, so the footer glass grows and shrinks instead of jumping.
     BOOL animated = self.view.window != nil;
     BOOL saved = self.tab == LSPickerTabSaved, off = mode == LSSessionModeOff;
+    LSSetHidden(self.playRow, !sheetPlays, animated);
+    LSSetHidden(self.sheetHold, !sheetPlays, animated);
     LSSetHidden(self.holdButton, !moving, animated);
     LSSetHidden(self.joystickButton, mode != LSSessionModeStatic, animated);
     LSSetHidden(self.offButton, off, animated);
-    LSSetHidden(self.playbackRow, off, animated);
-    LSSetHidden(self.footerPrimaryRow, saved, animated);
-    // Nothing to show on Saved while off: no empty glass bar.
-    BOOL shown = !(saved && off);
+    LSSetHidden(self.playbackRow, off || sheetPlays, animated);
+    LSSetHidden(self.footerPrimaryRow, saved || (sheetPlays && controlsCurrentRoute), animated);
+    [self placeScheduleButton];
+    // Upright it always has the tabs. In the side panel nothing is left on Saved while off: no empty glass bar.
+    BOOL shown = !(saved && off) || !self.sideLayout;
     if (shown != self.footerShown) {
         self.footerShown = shown;
         LSSetHidden(self.footerView, !shown, animated);
         [self.view setNeedsLayout];
     }
+    [self sheetContentChanged];
 }
-- (UIView *)toastAnchorView { return self.footerShown ? self.footerView : nil; }
+- (UIView *)toastAnchorView {
+    if (self.sheetShown && self.sheetHeight != LSSheetFull) return self.sheet;
+    return self.footerShown ? self.footerView : nil;
+}
 - (void)primaryAction {
     if (self.tab == LSPickerTabRoute) {
         LSSessionMode mode = LSSessionController.shared.snapshot.mode;
@@ -2630,6 +2626,12 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
 - (void)mapViewDidFinishRenderingMap:(MKMapView *)map fullyRendered:(BOOL)fullyRendered {
     if (map == self.mapView && fullyRendered) [self setMapState:LSMapStateReady];
 }
+- (void)mapView:(MKMapView *)map regionWillChangeAnimated:(__unused BOOL)animated {
+    // Moved by hand, the map stays where it was put when the panel changes height.
+    for (UIGestureRecognizer *gesture in map.subviews.firstObject.gestureRecognizers) {
+        if (gesture.state == UIGestureRecognizerStateBegan || gesture.state == UIGestureRecognizerStateEnded) { self.routeFitted = NO; return; }
+    }
+}
 - (void)mapView:(MKMapView *)map regionDidChangeAnimated:(__unused BOOL)animated {
     if (map == self.mapView) [self mapZoomChanged];
 }
@@ -2733,7 +2735,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
 - (void)updateRadiusPreview {
     if (self.radiusCircle) [self.mapView removeOverlay:self.radiusCircle];
     self.radiusCircle = nil;
-    if (self.tab != LSPickerTabLocation || !self.hasSelection) return;
+    if (self.tab == LSPickerTabRoute || !self.hasSelection) return;
     LSBookmark *saved = [BookmarksManager.shared bookmarkNearCoordinate:self.selectedCoordinate];
     double radius = saved && isfinite(saved.radius) ? saved.radius
                   : (PersistenceManager.shared.fluctuationEnabled ? PersistenceManager.shared.fluctuationRadius : 0);
@@ -2752,12 +2754,17 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     self.realPin = nil;
     [self setRealControlsVisible:NO];
 }
+- (void)showRealNotice:(NSString *)text {
+    self.realNoticeLabel.text = text;
+    [self sheetContentChanged];
+}
 - (void)updateRealLocation {
     NSUInteger revision = ++self.realRevision;
     [self.realManager stopUpdatingLocation];
     BOOL foreground = self.view.window && (self.view.window.windowScene ? self.view.window.windowScene.activationState == UISceneActivationStateForegroundActive : UIApplication.sharedApplication.applicationState == UIApplicationStateActive);
-    BOOL enabled = PersistenceManager.shared.showRealLocation && !self.closed && foreground && self.tab != LSPickerTabSaved;
+    BOOL enabled = PersistenceManager.shared.showRealLocation && !self.closed && foreground;
     self.realNoticeLabel.hidden = !enabled;
+    [self sheetContentChanged];
     if (!enabled) { [self hideRealLocation]; return; }
     if (!self.realManager) {
         self.realManager = [[CLLocationManager alloc] init];
@@ -2769,11 +2776,11 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     CLAuthorizationStatus status = self.realManager.authorizationStatus;
     if (status != kCLAuthorizationStatusAuthorizedAlways && status != kCLAuthorizationStatusAuthorizedWhenInUse) {
         [self hideRealLocation];
-        self.realNoticeLabel.text = @"Real location is unavailable with the app’s current permission. You can still select a location.";
+        [self showRealNotice:@"Real location is unavailable with the app’s current permission. You can still select a location."];
         return;
     }
     __weak typeof(self) weakSelf = self;
-    self.realNoticeLabel.text = @"Updating real location…";
+    [self showRealNotice:@"Updating real location…"];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         BOOL available = CLLocationManager.locationServicesEnabled;
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -2781,7 +2788,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
             if (!self || self.closed || revision != self.realRevision || !self.view.window ||
                 (self.view.window.windowScene && self.view.window.windowScene.activationState != UISceneActivationStateForegroundActive)) return;
             if (available) [self.realManager startUpdatingLocation];
-            else self.realNoticeLabel.text = @"Location Services are off. You can still select a location manually.";
+            else [self showRealNotice:@"Location Services are off. You can still select a location manually."];
         });
     });
 }
@@ -2795,11 +2802,11 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     self.realPin.coordinate = location.coordinate;
     if (added) [self.mapView addAnnotation:self.realPin];
     [self setRealControlsVisible:YES];
-    self.realNoticeLabel.text = @"The gray dot is your real location. The app never receives it while spoofing.";
+    [self showRealNotice:@"The gray dot is your real location. The app never receives it while spoofing."];
 }
 - (void)locationManager:(CLLocationManager *)manager didFailWithError:(NSError *)error {
     (void)error;
-    if (manager == self.realManager && !self.closed) self.realNoticeLabel.text = @"Real location could not be updated. Your selected location still works.";
+    if (manager == self.realManager && !self.closed) [self showRealNotice:@"Real location could not be updated. Your selected location still works."];
 }
 
 #pragma mark - Saved table

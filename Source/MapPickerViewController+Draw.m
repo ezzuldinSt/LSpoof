@@ -142,8 +142,9 @@ static const NSUInteger kLSMaximumDrawnPoints = 500;
     [self updateMapHint];
     [self refreshDrawing];
     [self updateDrawLabel];
-    // The planner may be scrolled down to the button that started this.
-    [self.scroll setContentOffset:CGPointZero animated:LSMapAnimationsEnabled()];
+    // The planner makes room for the map, and comes back afterwards.
+    self.sheetBeforeDrawing = self.sheetHeight;
+    [self setSheetHeight:LSSheetLow animated:YES];
     [self focusMapOnDrawing];
     LSHapticSelection();
     LSAnnounce([NSString stringWithFormat:@"Drawing %@. Tap the map along the way, in order, then Done.", title]);
@@ -220,6 +221,7 @@ static const NSUInteger kLSMaximumDrawnPoints = 500;
     [self refreshDrawing];
     [self setRouteLineDimmed:NO];
     [self updateMapHint];
+    [self setSheetHeight:self.sheetBeforeDrawing animated:YES];
 }
 
 - (void)cancelDrawingTapped {

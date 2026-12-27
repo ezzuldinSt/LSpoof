@@ -94,6 +94,7 @@ static NSString *LSRecordClock(NSTimeInterval seconds) {
         self.recordPrimary.accessibilityLabel = recording ? @"Stop recording" : @"Save or export the recording";
     }
     self.recordSecondary.hidden = recording;
+    [self sheetContentChanged];
 }
 
 - (void)recordTapped {
