@@ -4,7 +4,7 @@
 
 <br>
 
-<a href="https://github.com/ezzuldinSt/LSpoof/releases/latest"><img alt="Release 1.6.0" src="assets/readme/badges/release.svg"></a>
+<a href="https://github.com/ezzuldinSt/LSpoof/releases/latest"><img alt="Release 1.7.0" src="assets/readme/badges/release.svg"></a>
 <img alt="iOS 16 or later" src="assets/readme/badges/ios.svg">
 <img alt="arm64" src="assets/readme/badges/arch.svg">
 <a href="https://github.com/ezzuldinSt/LSpoof/releases"><img alt="Downloads" src="assets/readme/badges/downloads.svg"></a>
@@ -22,7 +22,7 @@ Hold one spot, play a route on foot, by bike or by car, and keep the places you 
 <br>
 
 > [!TIP]
-> **New in 1.6:** **Jog** and **Run**, a **speed that varies** like a person's, **direct paths you can draw on the map** (indoors too), a **wait of its own for each stop** such as a gate, **miles and mph**, and one-tap **My real location** and **Applied location** when you choose a place. **Real roads** drive at the speed limits, stop at red lights and stop signs, lose the signal in tunnels and follow the current traffic, and **Record** keeps the route you really took. A stop can be a **parking garage** to drive up in, a **drive-thru** or a **gate**, and a **joystick** on the screen, or a real **game controller**, moves the location by hand.
+> **New in 1.7:** **one full map** with a panel you drag over it, on every tab, and **Liquid Glass** on every view. The **speed is a slider**, the route reads **A, 1, 2, B**, and **Undo** takes back up to 30 changes to it. A **small player** opens from the floating button while a route plays, and **Settings apply as you change them**. Daily schedules keep their time of day when you travel.
 
 ## ✨ What it does
 
