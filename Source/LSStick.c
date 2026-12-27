@@ -53,13 +53,15 @@ void LSStickStep(LSStickState *state, const LSStickParams *params, double x, dou
     state->moved += speed * dt;
     // Short steps, so flat ground does. The poles are out of reach.
     double latitude = state->latitude + state->north * dt / kLSMetersPerDegree;
-    state->latitude = fmax(-85.0, fmin(85.0, latitude));
-    double across = kLSMetersPerDegree * cos(state->latitude * kLSPi / 180.0);
+    // Held beyond 85 degrees, it goes no further, and does not jump back either.
+    double limit = fmax(85.0, fabs(state->latitude));
+    state->latitude = fmax(-limit, fmin(limit, latitude));
+    double across = fmax(1.0, kLSMetersPerDegree * cos(state->latitude * kLSPi / 180.0));
     state->longitude = remainder(state->longitude + state->east * dt / across, 360.0);
 }
 
 const char *LSStickDirection(double heading) {
-    static const char *const names[] = {"north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"};
+    static const char *const names[] = {"north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"};
     double turn = fmod(heading, 360.0);
     if (!isfinite(turn)) return names[0];
     if (turn < 0.0) turn += 360.0;

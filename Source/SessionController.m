@@ -396,9 +396,9 @@ static double LSNextSpeed(double kmh, NSInteger direction) {
 static double LSNextMultiplier(double multiplier, NSInteger direction) {
     static const double steps[] = {0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8, 10};
     size_t count = sizeof(steps) / sizeof(steps[0]);
-    if (direction > 0) { for (size_t i = 0; i < count; i++) if (steps[i] > multiplier + 0.001) return steps[i]; return 10; }
+    if (direction > 0) { for (size_t i = 0; i < count; i++) if (steps[i] > multiplier + 0.001) return steps[i]; return MAX(multiplier, 10); } // Finish in goes further.
     for (size_t i = count; i > 0; i--) if (steps[i - 1] < multiplier - 0.001) return steps[i - 1];
-    return 0.25;
+    return MIN(multiplier, 0.25);
 }
 
 - (BOOL)updatePlayingRoute:(LSRoute *)route {

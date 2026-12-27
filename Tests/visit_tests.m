@@ -329,7 +329,13 @@ static void TestStick(void) {
     x = 0; y = 0.97;
     LSStickShape(&x, &y);
     CHECK(LSStickReachesRim(&rim, hypot(x, y)), "a real stick that stops short of its rim gets there too");
-    CHECK(!strcmp(LSStickDirection(350), "north") && !strcmp(LSStickDirection(46), "north-east") && !strcmp(LSStickDirection(-90), "west") && !strcmp(LSStickDirection(NAN), "north"), "directions by name");
+    LSStickState polar = {.latitude = 87, .longitude = 10};
+    LSStickParams walk = {.fastest = 100, .acceleration = 50, .deceleration = 50};
+    for (int i = 0; i < 100; i++) LSStickStep(&polar, &walk, 0, 1, 0.1);
+    CHECK(NEAR(polar.latitude, 87, 1e-9), "beyond 85 degrees it neither goes on nor jumps back (%.4f)", polar.latitude);
+    for (int i = 0; i < 100; i++) LSStickStep(&polar, &walk, 0, -1, 0.1);
+    CHECK(polar.latitude < 87 && polar.latitude > 86.9, "but it comes back (%.4f)", polar.latitude);
+    CHECK(!strcmp(LSStickDirection(350), "north") && !strcmp(LSStickDirection(46), "northeast") && !strcmp(LSStickDirection(-90), "west") && !strcmp(LSStickDirection(NAN), "north"), "directions by name");
 }
 
 int main(void) {

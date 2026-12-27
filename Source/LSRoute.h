@@ -7,6 +7,10 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+// To draw only: a line that goes on across the 180th meridian, and not all the way around the world.
+// Beyond it its points lie outside the map, and give no valid coordinates back.
+FOUNDATION_EXPORT MKPolyline *LSPolyline(const CLLocationCoordinate2D *coordinates, NSUInteger count);
+
 // A leg that follows no streets: a straight line, or one drawn on the map. Its value lies
 // outside MapKit's transport types, so it must never reach a directions request.
 FOUNDATION_EXPORT const MKDirectionsTransportType LSTransportTypeDirect;
