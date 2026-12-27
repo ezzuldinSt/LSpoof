@@ -80,7 +80,7 @@ static NSString *LSHostAppName(void) {
     return nil;
 }
 // Round 44 pt glyph button for use inside a glass surface, which already supplies the material.
-static UIButton *LSPlainIconButton(NSString *symbol, NSString *label, UIColor *tint, UIColor *fill) {
+UIButton *LSPlainIconButton(NSString *symbol, NSString *label, UIColor *tint, UIColor *fill) {
     UIButtonConfiguration *config = UIButtonConfiguration.plainButtonConfiguration;
     config.image = [UIImage systemImageNamed:symbol];
     config.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold];
@@ -1223,7 +1223,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     self.mapView.mapType = ls_mapType;
     self.mapView.showsUserLocation = NO;
     self.mapView.showsCompass = NO;
-    // The Route tab keeps its top-leading corner for its own badge.
+    // The Route tab keeps its top-leading corner for Undo.
     self.mapView.showsScale = self.tab != LSPickerTabRoute;
     self.mapView.pointOfInterestFilter = [MKPointOfInterestFilter filterIncludingAllCategories];
     // Margins follow the floating surfaces, so the legal notice and scale stay uncovered.
@@ -1337,6 +1337,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     UIEdgeInsets padding = UIEdgeInsetsMake(MAX(0, covered.top - own.top) + 28 + spare, MAX(0, covered.left - own.left) + 24 + spare,
                                             MAX(0, covered.bottom - own.bottom) + 28 + spare, MAX(0, covered.right - own.right) + 24 + spare);
     padding.right += self.mapControls.hidden ? 0 : CGRectGetWidth(self.mapControls.bounds);
+    padding.left += self.undoShown ? 44 : 0;
     // A tiny map (landscape, huge text) cannot take the full padding; MapKit would zoom out to the world.
     CGFloat across = own.left + own.right + padding.left + padding.right, down = own.top + own.bottom + padding.top + padding.bottom;
     if (size.width < 1 || across > size.width - 60 || down > size.height - 60) padding = UIEdgeInsetsMake(24, 24, 24, 24);
@@ -1722,6 +1723,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     if (location && ![self.mapHintLabel.text isEqualToString:kLSLocationHint]) self.mapHintLabel.text = kLSLocationHint;
     self.mapHintView.hidden = !show;
     if (show) { self.mapHintView.alpha = 1; self.mapHintView.transform = CGAffineTransformIdentity; }
+    [self updateUndoButton];
 }
 - (void)routeFoldChanged {
     [self updateMapHint];
@@ -2164,26 +2166,32 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
 - (void)holdHere {
     [LSSessionController.shared stopAndHold];
     [self refreshSession];
+    [self routeStoppedPartWay];
     [self showMessage:@"Route stopped. Holding its current location." symbol:@"stop.circle.fill"];
 }
 - (void)turnOff {
-    // A held spot can come straight back from the toast; a route would restart, so it can't.
+    // A held spot and a route that is under way can come straight back from the message.
     PersistenceManager *store = PersistenceManager.shared;
-    BOOL held = LSSessionController.shared.snapshot.mode == LSSessionModeStatic && store.hasStoredCoordinate;
+    LSSessionMode mode = LSSessionController.shared.snapshot.mode;
+    BOOL held = mode == LSSessionModeStatic && store.hasStoredCoordinate, plays = mode == LSSessionModeMoving || mode == LSSessionModePaused;
     CLLocationCoordinate2D previous = held ? store.spoofCoordinate : kCLLocationCoordinate2DInvalid;
     NSString *name = held ? LSKnownPlaceName(previous) ?: @"" : @"";
+    LSResumeOffer *route = held || plays ? LSSessionController.shared.offerForLater : nil;
     [self cancelDirections];
     self.selectionRevision++;
     [LSSessionController.shared disable];
     LSHapticSuccess();
     [self refreshSession];
     NSString *message = @"Spoofing is off. Your app sees its real location.";
-    if (!held) { [self showMessage:message symbol:@"location.slash.fill"]; return; }
+    if (!held && !route) { [self showMessage:message symbol:@"location.slash.fill"]; return; }
     __weak typeof(self) weakSelf = self;
-    LSShowActionToast(self.view, [self toastAnchorView], message, @"location.slash.fill", @"Apply again", ^{
+    LSShowActionToast(self.view, [self toastAnchorView], message, @"location.slash.fill", held ? @"Apply again" : @"Resume route", ^{
         typeof(self) self = weakSelf;
         if (!self || self.closed || LSSessionController.shared.snapshot.mode != LSSessionModeOff) return;
+        if (!held) { [self resumeRouteOffer:route]; return; }
         [self applyCoordinate:previous name:name];
+        // Held where a route was stopped: that can be resumed again too.
+        if (route) [self keepRouteOffer:route];
     });
 }
 - (void)confirmAction:(NSString *)title message:(NSString *)message button:(NSString *)button action:(dispatch_block_t)action {
@@ -2510,6 +2518,11 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     UIKeyCommand *search = [UIKeyCommand keyCommandWithInput:@"f" modifierFlags:UIKeyModifierCommand action:@selector(keySearch)];
     search.discoverabilityTitle = @"Search places";
     [commands addObject:search];
+    if (self.isDrawingPath || [self canUndoRouteEdit]) {
+        UIKeyCommand *undo = [UIKeyCommand keyCommandWithInput:@"z" modifierFlags:UIKeyModifierCommand action:self.isDrawingPath ? @selector(undoDrawnPoint) : @selector(undoRouteEdit)];
+        undo.discoverabilityTitle = self.isDrawingPath ? @"Undo last point" : self.undoButton.accessibilityLabel ?: @"Undo";
+        [commands addObject:undo];
+    }
     return commands;
 }
 - (void)copyCoordinates {
@@ -2661,7 +2674,14 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
 }
 - (void)mapView:(MKMapView *)map annotationView:(MKAnnotationView *)view didChangeDragState:(MKAnnotationViewDragState)newState fromOldState:(MKAnnotationViewDragState)oldState {
     (void)map; (void)oldState;
-    if (newState == MKAnnotationViewDragStateStarting) { LSHapticPrepare(); return; }
+    if (newState == MKAnnotationViewDragStateStarting) {
+        // For Undo: at the end the pin is already where it was dropped.
+        self.routeDragPin = [self isRouteMarker:view.annotation] ? (MKPointAnnotation *)view.annotation : nil;
+        self.routeDragFrom = view.annotation.coordinate;
+        LSHapticPrepare();
+        return;
+    }
+    if (newState == MKAnnotationViewDragStateCanceling) self.routeDragPin = nil;
     if (newState != MKAnnotationViewDragStateEnding) return;
     if (view.annotation == self.startPin) [self assignEndpoint:LSEndpointFrom coordinate:view.annotation.coordinate name:@"Map point"];
     else if (view.annotation == self.endPin) [self assignEndpoint:LSEndpointTo coordinate:view.annotation.coordinate name:@"Map point"];
@@ -2671,6 +2691,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
         [self nameDroppedPinThen:nil];
     }
     else if ([view.annotation isKindOfClass:LSStopAnnotation.class]) [self moveStop:(LSStopAnnotation *)view.annotation to:view.annotation.coordinate name:@"Map point"];
+    self.routeDragPin = nil;
     LSHapticPinDrop();
     [view setDragState:MKAnnotationViewDragStateNone animated:LSMapAnimationsEnabled()];
 }

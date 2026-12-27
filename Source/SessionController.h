@@ -67,6 +67,13 @@ FOUNDATION_EXPORT NSNotificationName const LSSessionDidChangeNotification;
 - (void)restorePersistedRoute;
 // Continues the offered route from its checkpoint, with the options it was playing with.
 - (BOOL)resumeRoute;
+// Where the applied route is right now, playing, paused or stopped part-way, to go on from there
+// after it was turned off; nil without one. Ask before turning off. Main thread.
+- (nullable LSResumeOffer *)offerForLater;
+// Plays such a route again from there.
+- (BOOL)resumeOffer:(LSResumeOffer *)offer;
+// The location that is held again is where this route stopped, so it can be resumed as before.
+- (void)keepOffer:(LSResumeOffer *)offer;
 - (void)pause;
 - (void)resume;
 - (void)stopAndHold;

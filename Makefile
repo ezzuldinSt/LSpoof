@@ -46,6 +46,7 @@ LocationSpoofer_FILES = \
 	Source/MapPickerViewController.m \
 	Source/MapPickerViewController+Route.m \
 	Source/MapPickerViewController+Draw.m \
+	Source/MapPickerViewController+Undo.m \
 	Source/MapPickerViewController+Record.m \
 	Source/MapPickerViewController+Roads.m \
 	Source/MapPickerViewController+Places.m \

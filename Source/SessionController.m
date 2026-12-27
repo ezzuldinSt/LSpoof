@@ -26,6 +26,7 @@ NSNotificationName const LSSessionDidChangeNotification = @"LSSessionDidChange";
 @property (nonatomic) double covered;
 @property (nonatomic) double remainingDistance;
 @property (nonatomic) NSTimeInterval remainingTime;
+@property (nonatomic, strong) LSRouteCheckpoint *checkpoint;
 @end
 @implementation LSResumeOffer
 // Any thread: the estimate replays the rest of the route, which can take a moment.
@@ -33,6 +34,7 @@ NSNotificationName const LSSessionDidChangeNotification = @"LSSessionDidChange";
     if (!route || !checkpoint.isUnfinished || checkpoint.covered >= route.distance - 0.5) return nil;
     LSResumeOffer *offer = [[self alloc] init];
     offer.route = route;
+    offer.checkpoint = checkpoint;
     offer.options = [LSPlaybackOptions optionsWithPlayback:checkpoint.playback] ?: [fallback copy];
     offer.covered = checkpoint.covered;
     offer.remainingDistance = MAX(0, route.distance - checkpoint.covered);
@@ -298,6 +300,35 @@ static LSPlaybackOptions *LSOptionsWithPattern(LSPlaybackOptions *options, NSUIn
         started = [self beginRoute:offer.route options:offer.options covered:checkpoint.covered wait:checkpoint.waitRemaining routeID:self->_activeRouteID];
     }];
     return started;
+}
+
+- (LSResumeOffer *)offerForLater {
+    if (!NSThread.isMainThread) return nil;
+    if (!LSRouteSimulator.shared.isSimulating) return self.resumeOffer;
+    return [LSResumeOffer offerWithRoute:self.retainedRoute checkpoint:[self currentCheckpoint] fallback:LSRouteSimulator.shared.options];
+}
+
+// Turning off dropped the copy on disk, so both write a new one.
+- (BOOL)resumeOffer:(LSResumeOffer *)offer {
+    __block BOOL started = NO;
+    [self onMain:^{
+        LSRouteCheckpoint *checkpoint = offer.checkpoint;
+        started = checkpoint && [self beginRoute:offer.route options:offer.options covered:checkpoint.covered wait:checkpoint.waitRemaining routeID:nil];
+    }];
+    return started;
+}
+
+- (void)keepOffer:(LSResumeOffer *)offer {
+    [self onMain:^{
+        LSRouteCheckpoint *checkpoint = [offer.checkpoint copy];
+        if (!checkpoint || self.snapshot.mode != LSSessionModeStatic || self.retainedRoute) return;
+        checkpoint.routeID = NSUUID.UUID.UUIDString;
+        self.retainedRoute = offer.route;
+        self->_activeRouteID = checkpoint.routeID;
+        [self persistRoute:offer.route identifier:checkpoint.routeID];
+        [self saveCheckpoint:checkpoint];
+        [NSNotificationCenter.defaultCenter postNotificationName:LSSessionDidChangeNotification object:self];
+    }];
 }
 
 - (void)restorePersistedRoute {
