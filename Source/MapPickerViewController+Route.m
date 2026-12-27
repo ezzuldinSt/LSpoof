@@ -2387,8 +2387,17 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         typeof(self) self = weakSelf;
         if (!self) return;
         [self assignEndpoint:endpoint coordinate:coordinate name:name];
+        [self aimAtMissingEndpoint];
         if (!self.fetchedRoute && !self.directions) [self focusMapOnCoordinate:coordinate meters:2000 animated:LSMapAnimationsEnabled()];
     }];
+    [self endpointChanged];
+}
+
+// With one end chosen the next tap on the map sets the other, as the panel says; staying where it was
+// it replaced the end just chosen.
+- (void)aimAtMissingEndpoint {
+    if (!self.startPin == !self.endPin) return;
+    self.endpointSegment.selectedSegmentIndex = self.startPin ? LSEndpointTo : LSEndpointFrom;
     [self endpointChanged];
 }
 
@@ -3794,6 +3803,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     if (!place) return;
     if (self.tab == LSPickerTabRoute) {
         [self assignEndpoint:self.endpoint coordinate:place.coordinate name:place.name];
+        [self aimAtMissingEndpoint];
         [self setImportStatus:[NSString stringWithFormat:@"Imported “%@”.", place.name] error:NO busy:NO];
     } else {
         self.tab = LSPickerTabLocation;
@@ -4200,6 +4210,8 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
             [self refreshSession];
             [self updateRouteUI];
             [self springAppliedMarker];
+            // A pin that was tapped or just set stays enlarged, over the line that is played now.
+            for (id<MKAnnotation> pin in self.mapView.selectedAnnotations) [self.mapView deselectAnnotation:pin animated:LSMapAnimationsEnabled()];
         } else {
             [self setRouteFeedback:@"This route could not be started. Rebuild it and try again." tone:LSRouteToneError];
             [self updateRouteStatus];

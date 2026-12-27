@@ -1592,13 +1592,10 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     if (self.routeFolded) { [self showMessage:@"Tap Edit route to change this route." symbol:@"pencil"]; return; }
     LSEndpoint endpoint = self.endpoint;
     [self assignEndpoint:endpoint coordinate:coordinate name:@"Map point"];
-    // Tapping From and then To is the common flow; without this every tap kept moving From.
-    if (endpoint == LSEndpointFrom && !self.endPin) {
-        self.endpointSegment.selectedSegmentIndex = LSEndpointTo;
-        self.endpoint = LSEndpointTo;
-        self.mapHintLabel.text = @"From is set. Tap the map again to set To.";
-        LSAnnounce(self.mapHintLabel.text);
-    }
+    if (endpoint == LSEndpointStop || !self.startPin == !self.endPin) return;
+    [self aimAtMissingEndpoint];
+    self.mapHintLabel.text = self.startPin ? @"From is set. Tap the map again to set To." : @"To is set. Tap the map again to set From.";
+    LSAnnounce(self.mapHintLabel.text);
 }
 - (void)setSelection:(CLLocationCoordinate2D)coordinate name:(NSString *)name {
     if (!CLLocationCoordinate2DIsValid(coordinate)) return;

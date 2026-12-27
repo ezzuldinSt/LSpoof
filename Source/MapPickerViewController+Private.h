@@ -159,6 +159,7 @@ FOUNDATION_EXPORT UIButton *LSPlainIconButton(NSString *symbol, NSString *label,
 - (void)buildRouteUI;
 - (void)restoreRoute;
 - (void)updateRouteUI;
+- (void)aimAtMissingEndpoint;
 - (void)assignEndpoint:(LSEndpoint)endpoint coordinate:(CLLocationCoordinate2D)coordinate name:(NSString *)name;
 - (void)cancelDirections;
 - (void)invalidateRouteDraft;
