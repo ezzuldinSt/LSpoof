@@ -89,6 +89,8 @@ FOUNDATION_EXPORT MKDirectionsTransportType LSTransportTypeForArchivePath(NSStri
 @property (nonatomic, readonly, nullable) NSDate *recordedStartDate;
 // The name to show: without "Map point" for a place whose street is not known.
 @property (nonatomic, readonly) NSString *title;
+// "To Madison Square Park"; the title where the end has no name.
+@property (nonatomic, readonly) NSString *destinationTitle;
 // Read from a GPX, TCX or FIT file rather than built from directions.
 @property (nonatomic, readonly) BOOL fromTrack;
 @property (nonatomic, readonly) MKPolyline *polyline;

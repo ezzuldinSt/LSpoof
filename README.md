@@ -135,7 +135,7 @@ On Windows, run `Get-FileHash LocationSpoofer.dylib` in PowerShell and compare t
 
 ## 🧭 Guides
 
-**Open the picker** by tapping the floating **Location** button. If you've hidden the button, hold **three fingers** on the screen for a moment instead.
+**Open the picker** by tapping the floating **Location** button, twice while a route plays. If you've hidden the button, hold **three fingers** on the screen for a moment instead.
 
 The picker is one full map with a panel in front of it. The three tabs are at the bottom of the panel, within reach of your thumb: **Location** for one spot, **Route** for a trip, and **Saved** for the places and routes you keep.
 
@@ -157,6 +157,7 @@ The header always shows what the app sees right now: **Off**, **Holding location
 <br>
 
 - **It shows the state at a glance:** plain glass when off, and a coloured disc with its own symbol while holding, moving or paused. While a route plays, a ring around it fills up with progress. At a red light, a stop or a gate it turns orange and counts down to when the route moves on.
+- **Tap it while a route plays** and a small player grows out of it: where the route goes, the time left and your speed, with **Slower**, **Pause** and **Faster**. Tap the bar, or the button again, for all of LSpoof. A touch in the app closes the player and still reaches the app, and after 8 seconds without use it closes by itself.
 - **A red dot on its edge** means your real route is being recorded.
 - **Move it anywhere.** Drag it, or throw it: it lands on the side you threw it toward and remembers its spot. After a few seconds without use it fades back so it stays out of the way.
 - **Tuck it away.** Push or flick it into the left or right edge and it becomes a small tab, which still shows route progress, and the red dot. Tap the tab to bring it back.
@@ -169,7 +170,7 @@ The header always shows what the app sees right now: **Off**, **Holding location
   - **Joystick**, to move the location by hand (see [Move it by hand](#move-it-by-hand));
   - **Start recording** and **Stop recording** (see [Record where you go](#record-where-you-go));
   - **Open LSpoof**, **Tuck into edge**, and **Turn off** when on.
-- **VoiceOver** offers the same actions, plus moving the button, as custom actions.
+- **VoiceOver** offers the same actions, plus moving the button, as custom actions. Activating the button always opens the picker.
 - **The three-finger shortcut** needs at least three fingers held for 0.8 seconds. Lifting below three fingers cancels it, and closing the picker with fingers still down waits for you to let go before it can open again.
 - The button only takes touches on itself and never takes over the app's key window. It's tracked per window, and survives the app going to the background and back. You can hide it in Settings.
 

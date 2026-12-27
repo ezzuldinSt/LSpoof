@@ -45,6 +45,7 @@ LocationSpoofer_FILES = \
 	Source/LSScheduleViewController.m \
 	Source/BookmarksManager.m \
 	Source/OverlayWindow.m \
+	Source/LSMiniPlayer.m \
 	Source/MapPickerViewController.m \
 	Source/MapPickerViewController+Route.m \
 	Source/MapPickerViewController+Draw.m \

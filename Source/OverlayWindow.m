@@ -4,6 +4,7 @@
 #import "LSRoads.h"
 #import "MapPickerViewController.h"
 #import "LSHooking.h"
+#import "LSMiniPlayer.h"
 #import "PersistenceManager.h"
 #import "SessionController.h"
 #import "LSSteering.h"
@@ -12,10 +13,11 @@
 #import "LSUnits.h"
 #import <objc/runtime.h>
 
-// An opener window never becomes key and only its actual button receives touches,
-// plus the quick-action menu UIKit shows in this window while it is open.
+// An opener window never becomes key and only its actual button receives touches, with the player
+// that grows out of it, plus the quick-action menu UIKit shows in this window while it is open.
 @interface LSOpenerWindow : UIWindow
 @property (nonatomic, weak) UIView *opener;
+@property (nonatomic, weak) UIView *player;
 @end
 @implementation LSOpenerWindow
 - (BOOL)canBecomeKeyWindow { return NO; }
@@ -28,7 +30,8 @@
     if (!hit) return nil;
     // While a menu is open, touches beside it close it.
     if ([hit isKindOfClass:LSMenuCatcher.class]) return hit;
-    if (hit == self.opener || [hit isDescendantOfView:self.opener]) return hit;
+    UIView *player = self.player;
+    if (hit == self.opener || [hit isDescendantOfView:self.opener] || (player && [hit isDescendantOfView:player])) return hit;
     UIView *root = self.rootViewController.view;
     // The open menu lives outside the root view; everything else passes through to the app.
     if (root && hit != self && hit != root && ![hit isDescendantOfView:root]) return hit;
@@ -52,6 +55,8 @@ static const CGFloat kLSOpenerDiscInset = 4;    // glass rim around the state di
 static const CGFloat kLSOpenerTabWidth = 30;    // what stays on screen when tucked
 static const CGFloat kLSOpenerRecordDot = 14;   // the red dot while recording, with its rim
 static const NSTimeInterval kLSOpenerIdleDelay = 4;
+static const NSTimeInterval kLSOpenerPlayerDelay = 8; // unused, the player goes back into the button
+static const CGFloat kLSOpenerPlayerWidth = 420;
 
 static NSUserDefaults *LSOpenerDefaults(void) {
     static NSUserDefaults *defaults;
@@ -201,7 +206,10 @@ static NSString *LSOpenerStatus(BOOL spoken) {
 @interface LSOpenerViewController : UIViewController
 @property (nonatomic, copy, nullable) void (^openPicker)(void);
 @property (nonatomic, readonly) UIView *opener;
+@property (nonatomic, readonly) LSMiniPlayer *player;
 @property (nonatomic) BOOL leaving;
+// The app was touched.
+- (void)touchedElsewhere;
 - (void)openerDidAppear;
 - (void)openerWillHide;
 - (void)leaveWithCompletion:(dispatch_block_t)completion;
@@ -249,6 +257,9 @@ static NSString *LSOpenerStatus(BOOL spoken) {
 
 @interface LSOpenerViewController () <UIGestureRecognizerDelegate>
 @property (nonatomic, strong) LSOpenerView *container;
+@property (nonatomic, strong) LSMiniPlayer *player;
+@property (nonatomic, strong, nullable) NSTimer *playerTimer;
+@property (nonatomic) CFTimeInterval lastPlayerUpdate;
 @property (nonatomic, strong) CALayer *halo;
 @property (nonatomic, strong) UIVisualEffectView *glass;
 @property (nonatomic, strong, nullable) UIVisualEffect *glassEffect;
@@ -311,6 +322,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     container.layer.shadowPath = [UIBezierPath bezierPathWithOvalInRect:bounds].CGPath;
     [self.view addSubview:container];
     self.container = container;
+    [self buildPlayer];
 
     // Slow breathing ring behind the glass while a route plays.
     CALayer *halo = [CALayer layer];
@@ -462,6 +474,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [_dimTimer invalidate];
+    [_playerTimer invalidate];
 }
 
 // MARK: Session state
@@ -482,6 +495,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     if (!self.hasShownMode || mode != self.shownMode || LSSessionController.shared.snapshot.steered != self.shownByHand) { [self updateForSessionAnimated:YES]; return; }
     // A turn-off that changed nothing must not leave its spoken hint for a later one.
     self.offFromQuickAction = NO;
+    if (self.player.isOpen && CACurrentMediaTime() - self.lastPlayerUpdate >= 0.25) [self refreshPlayer];
     double wait = LSOpenerWait();
     if (isfinite(wait) != self.shownWaiting) { [self updateForSessionAnimated:YES]; return; }
     if (mode != LSSessionModeMoving || ![self isOnScreen]) return;
@@ -591,6 +605,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     [self updateTab];
     [self applyAppearance];
     [self updateHalo];
+    [self playerFollowsRoute:route arrived:arrived];
     BOOL offerLast = self.offFromQuickAction && off && PersistenceManager.shared.hasStoredCoordinate;
     if (changed) self.offFromQuickAction = NO;
     if (changed && animated && ((byHand && previous == LSSessionModeStatic) || (wasByHand && mode == LSSessionModeStatic))) [self wake];
@@ -688,7 +703,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
 }
 - (void)updateHalo {
     CALayer *halo = self.halo;
-    BOOL wanted = self.shownMode == LSSessionModeMoving && !self.shownWaiting && ![self ghosted] && !self.tucked && LSMapAnimationsEnabled() && [self isOnScreen];
+    BOOL wanted = self.shownMode == LSSessionModeMoving && !self.shownWaiting && ![self ghosted] && !self.tucked && !self.player.isShowing && LSMapAnimationsEnabled() && [self isOnScreen];
     if (!wanted) {
         [halo removeAnimationForKey:@"breathe"];
         return;
@@ -736,7 +751,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
 
 - (BOOL)ghosted { return self.dimmed && !self.lifted && !self.pressed && !self.menuOpen; }
 - (BOOL)canDim {
-    return !UIAccessibilityIsVoiceOverRunning() && !self.dragging && !self.pressed && !self.menuOpen && !self.snapAnimator && !self.hint && !self.leaving;
+    return !UIAccessibilityIsVoiceOverRunning() && !self.dragging && !self.pressed && !self.menuOpen && !self.snapAnimator && !self.hint && !self.leaving && !self.player.isShowing;
 }
 // Colours that are not animatable or need resolving for the current traits.
 - (void)applyAppearance {
@@ -758,7 +773,8 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     BOOL ghost = [self ghosted], contrast = LSIncreaseContrast(), motion = LSMapAnimationsEnabled();
     // Visual effect views must not sit under a translucent ancestor, so idling swaps the
     // glass for a faint backing instead of fading the whole opener.
-    BOOL glassOn = !ghost && !self.leaving;
+    // Behind an open player there is one glass, the bar's, with the button as its end.
+    BOOL bar = self.player.isShowing, glassOn = !ghost && !self.leaving && !bar;
     UIVisualEffect *shown = self.glass.effect;
     // Keep the material actually in use; the fallback thickens with Increase Contrast.
     if (shown && glassOn) self.glassEffect = shown;
@@ -777,7 +793,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     else if (ghost) scale = 0.88;
     self.container.transform = CGAffineTransformMakeScale(scale, scale);
     BOOL off = self.shownMode == LSSessionModeOff;
-    self.glass.layer.borderWidth = contrast ? (off ? 2 : 1) : (ghost || !LSLiquidGlassAvailable() ? 0.5 : 0);
+    self.glass.layer.borderWidth = bar ? 0 : contrast ? (off ? 2 : 1) : (ghost || !LSLiquidGlassAvailable() ? 0.5 : 0);
 
     self.face.alpha = self.tucked ? 0 : 1;
     [self applyTabValues];
@@ -801,7 +817,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
 }
 - (void)updateShadowAnimated:(BOOL)animated {
     // Liquid Glass draws its own depth; the blur fallback needs a soft shadow over the map.
-    float opacity = LSLiquidGlassAvailable() || [self ghosted] || self.leaving ? 0 : (self.lifted ? 0.3f : 0.2f);
+    float opacity = LSLiquidGlassAvailable() || [self ghosted] || self.leaving || self.player.isShowing ? 0 : (self.lifted ? 0.3f : 0.2f);
     CALayer *layer = self.container.layer;
     if (animated && fabsf(layer.shadowOpacity - opacity) > 0.001f) {
         CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
@@ -865,6 +881,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
 - (void)openerDidAppear {
     self.visibilityGeneration++;
     self.leaving = NO;
+    [self.player reset];
     self.view.userInteractionEnabled = YES;
     self.dimmed = self.pressed = self.lifted = self.menuOpen = NO;
     [self.view setNeedsLayout];
@@ -893,6 +910,8 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     [self dismissHint];
     [self.dimTimer invalidate];
     self.dimTimer = nil;
+    [self.playerTimer invalidate];
+    self.playerTimer = nil;
     [self.halo removeAnimationForKey:@"breathe"];
 }
 // Fades out just before the picker sheet rises, then the window hides.
@@ -903,6 +922,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     NSUInteger generation = self.visibilityGeneration;
     [self updateShadowAnimated:YES];
     [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut animations:^{
+        [self.player vanish];
         [self applyChromeValues];
     } completion:^(__unused BOOL finished) {
         if (self.visibilityGeneration == generation && self.leaving && completion) completion();
@@ -931,6 +951,9 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     // A tap on the tucked tab brings the opener back; VoiceOver goes straight to the picker.
     if (self.tucked && !accessibility) { [self setTuckedAway:NO]; return; }
     LSHapticImpact(UIImpactFeedbackStyleLight);
+    // While a route plays the first tap opens the player, and the next one all of LSpoof. VoiceOver has
+    // the same controls as actions of the button.
+    if (!accessibility && !self.player.isOpen && [self openPlayer]) return;
     if (self.openPicker) self.openPicker();
 }
 - (void)tabTapped:(UITapGestureRecognizer *)tap {
@@ -942,6 +965,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
 }
 - (void)menuWillShow {
     self.menuOpen = YES;
+    [self closePlayer];
     [self nameSpot];
     [self dismissHint];
     [self.dimTimer invalidate];
@@ -962,6 +986,100 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     self.menuOpen = NO;
     [self animateChrome];
     [self scheduleDim];
+}
+
+// MARK: Player
+
+- (void)buildPlayer {
+    LSMiniPlayer *player = [[LSMiniPlayer alloc] init];
+    __weak typeof(self) weakSelf = self;
+    player.tapped = ^{
+        LSHapticImpact(UIImpactFeedbackStyleLight);
+        if (weakSelf.openPicker) weakSelf.openPicker();
+    };
+    player.toggled = ^{
+        [weakSelf togglePause];
+        [weakSelf waitToClosePlayer];
+    };
+    player.stepped = ^(NSInteger direction) {
+        LSOpenerViewController *strongSelf = weakSelf;
+        BOOL changed = [strongSelf nudge:direction];
+        LSRouteSimulator *engine = LSRouteSimulator.shared;
+        BOOL plain = !engine.currentLegFollowsRoad && !(engine.options.recordedPace && engine.route.hasTiming);
+        NSString *speed = plain ? [@"Set to " stringByAppendingString:LSOpenerSpeedText()] : LSOpenerSpeedText();
+        [strongSelf.player say:changed ? speed : (direction > 0 ? @"Fastest speed" : @"Slowest speed")];
+        [strongSelf waitToClosePlayer];
+    };
+    player.closed = ^{
+        // The button gets its own glass back in the same moment, in the same place.
+        [UIView performWithoutAnimation:^{ [weakSelf applyChromeValues]; }];
+        [weakSelf updateShadowAnimated:YES];
+        [weakSelf updateHalo];
+        [weakSelf scheduleDim];
+    };
+    // Swiped away.
+    [player addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(playerSwiped:)]];
+    [self.view insertSubview:player belowSubview:self.container];
+    self.player = player;
+}
+// NO without a route to control, or without the room for it.
+- (BOOL)openPlayer {
+    LSSessionMode mode = [self menuMode];
+    CGRect safe = [self safeRect];
+    CGFloat width = MIN(kLSOpenerPlayerWidth, safe.size.width - 2 * kLSOpenerMargin);
+    if ((mode != LSSessionModeMoving && mode != LSSessionModePaused) || self.tucked || width < 280) return NO;
+    [self stopSnap];
+    [self.view layoutIfNeeded];
+    [self.dimTimer invalidate];
+    self.dimTimer = nil;
+    self.dimmed = NO;
+    CGPoint center = self.container.center;
+    CGRect button = CGRectMake(center.x - kLSOpenerSize / 2, center.y - kLSOpenerSize / 2, kLSOpenerSize, kLSOpenerSize);
+    CGRect frame = CGRectMake(self.right ? CGRectGetMaxX(button) - width : CGRectGetMinX(button), CGRectGetMinY(button), width, kLSOpenerSize);
+    [self.player openInFrame:frame button:button right:self.right];
+    self.lastPlayerUpdate = CACurrentMediaTime();
+    [UIView performWithoutAnimation:^{ [self applyChromeValues]; }];
+    [self updateShadowAnimated:NO];
+    [self updateHalo];
+    [self waitToClosePlayer];
+    return YES;
+}
+- (void)refreshPlayer {
+    self.lastPlayerUpdate = CACurrentMediaTime();
+    [self.player refresh];
+}
+// It covers a strip of the app, so it does not stay for longer than it is used.
+- (void)waitToClosePlayer { [self closePlayerAfter:kLSOpenerPlayerDelay]; }
+- (void)closePlayerAfter:(NSTimeInterval)delay {
+    [self.playerTimer invalidate];
+    self.playerTimer = nil;
+    if (!self.player.isOpen || UIAccessibilityIsVoiceOverRunning() || UIAccessibilityIsSwitchControlRunning()) return;
+    __weak typeof(self) weakSelf = self;
+    self.playerTimer = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(__unused NSTimer *timer) { [weakSelf closePlayer]; }];
+}
+- (void)closePlayer {
+    [self.playerTimer invalidate];
+    self.playerTimer = nil;
+    [self.player close];
+}
+// Without the way back into the button, which is about to move.
+- (void)dropPlayer {
+    if (!self.player.isShowing) return;
+    [self.playerTimer invalidate];
+    self.playerTimer = nil;
+    LSMiniPlayer *player = self.player;
+    [UIView animateWithDuration:0.15 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{ [player vanish]; }
+                     completion:^(__unused BOOL finished) { if (!player.isShowing) [player reset]; }];
+    [UIView performWithoutAnimation:^{ [self applyChromeValues]; }];
+}
+- (void)playerSwiped:(UIPanGestureRecognizer *)pan { if (pan.state == UIGestureRecognizerStateBegan) [self closePlayer]; }
+- (void)touchedElsewhere { if (self.player.isOpen) [self closePlayer]; }
+- (void)playerFollowsRoute:(BOOL)route arrived:(BOOL)arrived {
+    if (!self.player.isOpen) return;
+    if (route) { [self refreshPlayer]; return; }
+    if (!arrived) { [self closePlayer]; return; }
+    [self.player showArrival];
+    [self closePlayerAfter:2];
 }
 
 // MARK: Position
@@ -1003,6 +1121,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
 - (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
     [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
     [self dismissHint];
+    [self dropPlayer];
     [self stopSnap];
 }
 - (void)stopSnap {
@@ -1015,6 +1134,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     [self.view setNeedsLayout];
 }
 - (void)panned:(UIPanGestureRecognizer *)pan {
+    if (pan.state == UIGestureRecognizerStateBegan) [self dropPlayer];
     CGRect dock = [self dockRect];
     BOOL usable = [self usableDock:dock];
     switch (pan.state) {
@@ -1184,7 +1304,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
 
 - (void)showHintOnce:(NSString *)key title:(NSString *)title message:(NSString *)message {
     NSUserDefaults *defaults = LSOpenerDefaults();
-    if (self.hint || [defaults boolForKey:key] || UIAccessibilityIsVoiceOverRunning() || ![self isOnScreen] || self.dragging || self.menuOpen) return;
+    if (self.hint || [defaults boolForKey:key] || UIAccessibilityIsVoiceOverRunning() || ![self isOnScreen] || self.dragging || self.menuOpen || self.player.isShowing) return;
     [defaults setBool:YES forKey:key];
     UILabel *label = [[UILabel alloc] init];
     label.numberOfLines = 0;
@@ -1431,8 +1551,9 @@ static UIBezierPath *LSHintBubblePath(CGRect body, CGFloat r, BOOL tailOnRight, 
     else [session pause];
     LSHapticSelection();
 }
-- (void)nudge:(NSInteger)direction {
-    if ([LSSessionController.shared nudgeSpeed:direction]) {
+- (BOOL)nudge:(NSInteger)direction {
+    BOOL changed = [LSSessionController.shared nudgeSpeed:direction];
+    if (changed) {
         LSHapticSelection();
         LSOpenerAnnounce([NSString stringWithFormat:@"Speed %@", LSOpenerSpeedText()]);
     } else {
@@ -1440,6 +1561,7 @@ static UIBezierPath *LSHintBubblePath(CGRect body, CGFloat r, BOOL tailOnRight, 
         LSOpenerAnnounce(direction > 0 ? @"Already at the fastest speed" : @"Already at the slowest speed");
     }
     [self refreshVisibleMenu];
+    return changed;
 }
 // Standing still or moving by hand, the menu offers the same: there is no route to control.
 - (LSSessionMode)menuMode {
@@ -1735,6 +1857,7 @@ static void LSInstallEventHook(void) {
     window.rootViewController = controller;
     (void)controller.view;
     window.opener = controller.opener;
+    window.player = controller.player;
     state.openerWindow = window;
     // Stays hidden until refresh shows it, so it can animate in.
 }
@@ -1777,12 +1900,21 @@ static void LSInstallEventHook(void) {
         }
     });
 }
+- (void)closePlayersInScene:(nullable UIWindowScene *)scene {
+    for (LSOverlayState *state in self.states.allValues) {
+        if (state.scene != scene || state.openerWindow.hidden) continue;
+        UIViewController *controller = state.openerWindow.rootViewController;
+        if ([controller isKindOfClass:LSOpenerViewController.class]) [(LSOpenerViewController *)controller touchedElsewhere];
+    }
+}
 - (void)updateTouches:(UIEvent *)event {
     if (!NSThread.isMainThread) return;
     NSMutableDictionary<NSString *, NSNumber *> *counts = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSString *, LSOverlayState *> *touchedStates = [NSMutableDictionary dictionary];
     for (UITouch *touch in event.allTouches) {
         UIWindow *window = touch.window;
+        // A touch in the app closes the player, and is still the app's.
+        if (window && touch.phase == UITouchPhaseBegan && ![window isKindOfClass:LSOpenerWindow.class]) [self closePlayersInScene:window.windowScene];
         if (!window || [window isKindOfClass:LSOpenerWindow.class] || window.windowLevel != UIWindowLevelNormal) continue;
         LSOverlayState *state = [self stateForWindow:window];
         NSString *key = [self keyForWindow:window];
