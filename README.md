@@ -37,7 +37,7 @@ Search, tap the map, type coordinates or paste a map link. The app sees you ther
 <td width="33%" valign="top">
 
 ### 🗺️ Routes with stops
-Up to 10 stops. Walk, run, bike or drive, follow the streets or draw your own path, drive up in a parking garage, and give each leg its own way.
+Up to 10 stops. Walk, run, bike or drive, follow the streets or draw your own line, drive up in a parking garage, and give each leg its own way.
 
 </td>
 <td width="33%" valign="top">
@@ -194,11 +194,11 @@ The picker has three tabs: **Location** for one spot, **Route** for a trip, and 
 
 ### Play a route
 
-<p align="center"><img src="assets/readme/guide-route.svg" width="100%" alt="Guide: set From and To and add stops, choose a walking or driving path, pick a speed and motion, then start the route."></p>
+<p align="center"><img src="assets/readme/guide-route.svg" width="100%" alt="Guide: set From and To and add stops, choose what to follow, set the speed with the slider, then start the route."></p>
 
 1. **Set From and To.** Search, use coordinates or a saved place, or tap the map. **Map taps set** (From / Stop / To) decides what the next tap fills in. Add up to **10 stops** in between.
-2. **Pick the path:** **Walking**, **Driving** or **Direct**. Each leg between stops can have its own.
-3. **Pick the speed and motion:** Walk (5 km/h), Jog (8), Run (12), Bike (15), Drive (50) or a custom speed, then **Steady speed** or **Smooth**, and how much the speed varies.
+2. **Pick what to follow:** **Streets on foot**, **Roads** or a **Straight line**. Each leg between stops can have its own.
+3. **Set the speed and motion:** drag the slider, tap Walk (5 km/h), Jog (8), Run (12), Bike (15) or Drive (50) under it, or tap the number and type. Then **Steady speed** or **Smooth**, and how much the speed varies.
 4. **Tap Start route** (or **Replace with this route** when something is already applied).
 
 While it plays, the top of the Route tab shows the **time left**, your speed, the arrival time and a progress bar with the stops marked. **Slower** and **Faster** change the speed live.
@@ -208,17 +208,19 @@ While it plays, the top of the Route tab shows the **time left**, your speed, th
 
 <br>
 
-- **Stops:** each stop's menu can change it, move it earlier or later, or remove it. Pins can be dragged, and **Reverse the route** flips From, To and the stops.
+- **A, 1, 2, B:** From, the stops and To have the same letters and numbers in the list and on the map, and small arrows on the line show which way it goes.
+- **Stops:** with From and To set, a new stop goes where it's on the way, not to the end. **Put last** in the message moves it there. Each stop's menu can change it, move it earlier or later, or remove it. Pins can be dragged, and **Reverse the route** flips From, To and the stops.
 - **Undo:** the arrow in the corner of the map takes back your last change, up to 30 in a row: a moved pin, a new From or To, stops, a reversed route, paths, drawings, speeds, waits, the type of a place, and an import or a saved route that replaced your plan. The route from before comes straight back, without looking it up again.
-- **Paths:** directions are fetched leg by leg through every stop. Changing the path type fetches them again. Walking paths go on in a straight line to the pin itself when it's off the street, up to 150 m, such as inside a building.
-- **Direct paths** follow no streets: a straight line from one place to the next, which needs no connection. **Draw on the map** shapes it: tap along the path in order, with **Undo** for the last point, then **Done**. Zoom in to draw through a building. The points you draw belong to the path and don't count as stops.
-- **Speeds:** Walk 5 km/h, Jog 8 km/h, Run 12 km/h, Bike 15 km/h, Drive 50 km/h, or a custom value from 1 to 500 km/h (1 to 310 mph). Bike is a speed, not cycling directions. Imported tracks with times also offer **Recorded**, which replays the trip at its own pace.
+- **Streets on foot** and **Roads** come from Apple Maps, leg by leg through every stop, and are fetched again when you change what to follow. On foot, the way goes on in a straight line to the pin itself when it's off the street, up to 150 m, such as inside a building.
+- A **Straight line** follows no streets: it runs from one place to the next and needs no connection. **Draw on the map** shapes it: tap along the way in order, with **Undo** for the last point, then **Done**. Zoom in to draw through a building. The points you draw belong to the line and don't count as stops.
+- **Speeds:** Walk 5 km/h, Jog 8 km/h, Run 12 km/h, Bike 15 km/h and Drive 50 km/h are notches on the slider: you feel a tick at each, and it holds on to them a little. In between you get round values, and the number takes anything from 1 to 500 km/h (1 to 310 mph). The trip time follows while you drag. The speed is separate from what you follow, so Bike is a speed, not cycling directions. Imported tracks with times also offer **Recorded**, which replays the trip at its own pace.
 - **A different way for each leg.** With stops, each leg (From to the first stop, stop to stop, the last stop to To) can go its own way, for example drive to a car park, walk to a stop, then drive on.
   - The row under From and under each stop shows how the next leg goes, with a walking, car or arrow marker on the line.
-  - Tap that row, or open **Next leg** in the stop's menu, to choose the leg's **Walking path**, **Driving path** or **Direct path**, to draw it, and to set its speed: **Route speed** (the playback speed), Walk, Jog, Run, Bike, Drive or a custom value.
+  - Tap that row, or open **Next leg** in the stop's menu, to choose what the leg follows (**Streets on foot**, **Roads** or a **Straight line**), to draw it, and to set its speed: **Route speed** (the one for the whole route), Walk, Jog, Run, Bike, Drive or a custom value.
   - Getting into or out of the car also sets the matching speed (Walk 5 km/h, Drive 50 km/h), which you can change.
-  - Changing one leg's path looks up only that leg. A speed change needs no lookup and applies right away, even while the route plays.
-  - Legs left on the route's path and speed follow the route when those change.
+  - Changing what one leg follows looks up only that leg. A speed change needs no lookup and applies right away, even while the route plays.
+  - Legs without a setting of their own go along when the route's changes.
+  - A stop added in the middle of a leg passes the leg's settings on to both halves, and a drawn line is shared between them.
 - **Motion:** **Steady speed**, or **Smooth** (Gentle, Normal or Sporty), which speeds up from a stop, slows for corners and brakes before stops and the destination. Where walking and driving legs meet, smooth motion comes to a stop and sets off again at the new leg's pace, and each leg speeds up and brakes like its own mode.
 - **Speed variation**, in the motion menu, lets the speed drift around the one you set, from **1** (up to 3 % either way) to **5** (up to 22 %), or **Off**. It changes gradually along the way, and differently each time you start a route. The first time you pick Jog or Run it turns on at **2**. A recorded pace is never varied.
 - **Wait at each stop:** pause at every stop for 15 seconds to 5 minutes, or a custom time.
@@ -230,7 +232,7 @@ While it plays, the top of the Route tab shows the **time left**, your speed, th
   - **Goes around** picks counterclockwise or clockwise.
   - The path around it has a usual size. **Use the real building** asks OpenStreetMap for the building's outline and, where it's mapped, the drive-thru's lane. It sends the coordinates of that place, and asks you before the first time. **Stop asking OpenStreetMap**, in the same menu, takes that back, and **Report a map error** opens OpenStreetMap's page for wrong or missing buildings.
 - **Finish in** works out the speed for you:
-  - **Match Apple Maps** uses Apple's arrival estimate (not with direct paths, which Apple Maps knows no time for);
+  - **Match Apple Maps** uses Apple's arrival estimate (not with straight or drawn lines, which Apple Maps knows no time for);
   - **As recorded** keeps a track's own timing;
   - **Finish in…** takes a trip time in minutes, waits included.
 
@@ -245,7 +247,7 @@ While it plays, the top of the Route tab shows the **time left**, your speed, th
 
 <br>
 
-**Real roads**, under the motion menu, shows up when a part of the route is on the driving path. Each part of it can be on or off:
+**Real roads**, under the motion menu, shows up when a part of the route follows roads. Each part of it can be on or off:
 
 - **Speed limits:** **Drive** goes as fast as each street allows instead of 50 km/h. Where no limit is known, it goes at the street's usual speed. **Over or under the limit** sets how far to stray from it, and **Slower** and **Faster** do the same in steps of 10 % while the route plays, for that route only. Tap **Drive** to go back to the limit itself. Any other speed, for the route or for one leg, stays as you set it.
 - **Lights and stop signs:** nearly half of the lights are red, for 4 to 45 seconds. Which ones changes each time you start the route. Stop signs take a moment, and gates and barriers 30 to 75 seconds.
@@ -366,7 +368,7 @@ The **joystick** moves the applied location wherever you push it. Up is north, a
 
 - Short links such as `maps.app.goo.gl` are opened first to see where they point.
 - A link to one place becomes a location, or the selected endpoint on the Route tab.
-- A directions link fills From, the stops and To, and picks the walking or driving path and speed from the link. Only the first 10 stops are kept.
+- A directions link fills From, the stops and To, and picks streets on foot or roads, and the speed, from the link. Only the first 10 stops are kept.
 - A link that starts at "My location" uses the applied location, or your real location, or asks you for From.
 
 **Send a route out.** **Share route** creates an Apple Maps, Google Maps or Waze link.
@@ -377,7 +379,7 @@ The **joystick** moves the applied location wherever you push it. Up is north, a
 | Google Maps | From, To and up to 9 stops. |
 | Waze | Only the destination, and it always drives. |
 
-A link has one travel mode for the whole trip, so it uses the first leg's. When the legs differ, the share menu says so under the Apple Maps and Google Maps links. Map apps can't show a direct path, so its legs are shared as walking, or as driving at car speeds.
+A link has one travel mode for the whole trip, so it uses the first leg's. When the legs differ, the share menu says so under the Apple Maps and Google Maps links. Map apps can't show a straight or drawn line, so those legs are shared as walking, or as driving at car speeds.
 
 </details>
 
@@ -429,7 +431,7 @@ A link has one travel mode for the whole trip, so it uses the first leg's. When 
   - the speed, motion and waits.
 
   The button fills in once the route is saved. Tapping it again offers to save another copy. You can keep up to 50 routes, and existing routes are never pushed out.
-- **On the Saved tab,** saved routes have their own section between saved places and recents, newest first. Each row shows the distance, the number of stops, the path type, when it was saved, and From → To.
+- **On the Saved tab,** saved routes have their own section between saved places and recents, newest first. Each row shows the distance, the number of stops, what it follows, when it was saved, and From → To.
 - **Tap a route** to open it in the Route planner as a draft. It doesn't start until you tap **Start route**. Opening it also sets the planner's speed, motion and waits to the saved ones.
 - **Swipe right** to **Start** it (it asks first if it would replace what's applied). **Swipe left** to rename or delete it.
 - **Touch and hold** for a map preview of the whole route and a menu: Start route, Open in Route planner (Preview), Rename, Share and Delete. Deleting offers **Undo**.
