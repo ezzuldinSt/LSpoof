@@ -202,7 +202,7 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     UITraitCollection *_traits;
     UIStackView *_captionText;
     CGFloat _captionHeight;
-    UIImageView *_imageView, *_ringView, *_pinView;
+    UIImageView *_imageView, *_underlay, *_ringView, *_pinView;
     LSSavedPreviewImages *_images;
     UIActivityIndicatorView *_spinner;
     UILabel *_fallback;
@@ -211,6 +211,11 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
 - (instancetype)initWithName:(NSString *)name detail:(NSString *)detail pill:(nullable NSString *)pill pillColor:(nullable UIColor *)pillColor
                   coordinate:(CLLocationCoordinate2D)coordinate radius:(double)radius
                       symbol:(NSString *)symbol tint:(UIColor *)tint traits:(UITraitCollection *)traits width:(CGFloat)width {
+    return [self initWithName:name detail:detail pill:pill pillColor:pillColor coordinate:coordinate radius:radius symbol:symbol tint:tint traits:traits width:width ofRoute:NO];
+}
+- (instancetype)initWithName:(NSString *)name detail:(NSString *)detail pill:(nullable NSString *)pill pillColor:(nullable UIColor *)pillColor
+                  coordinate:(CLLocationCoordinate2D)coordinate radius:(double)radius
+                      symbol:(NSString *)symbol tint:(UIColor *)tint traits:(UITraitCollection *)traits width:(CGFloat)width ofRoute:(BOOL)route {
     self = [super initWithNibName:nil bundle:nil];
     if (!self) return nil;
     _symbol = [symbol copy];
@@ -231,7 +236,8 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     heading.alignment = large ? UIStackViewAlignmentLeading : UIStackViewAlignmentCenter;
     if (large) [title.widthAnchor constraintEqualToAnchor:heading.widthAnchor].active = YES;
     UILabel *line = LSLabel(detail, UIFontTextStyleCaption1);
-    line.font = LSMonospacedFont(UIFontTextStyleCaption1);
+    // Coordinates are easier to read in it; a route's length and stops are words.
+    line.font = route ? LSFont(UIFontTextStyleCaption1, UIFontWeightRegular, 24) : LSMonospacedFont(UIFontTextStyleCaption1);
     line.textColor = UIColor.secondaryLabelColor;
     // At accessibility sizes the coordinates wrap instead of shrinking.
     line.numberOfLines = large ? 0 : 1;
@@ -252,7 +258,7 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
                       traits:(UITraitCollection *)traits width:(CGFloat)width {
     LSArchivedPlace *first = route.places.firstObject;
     self = [self initWithName:name detail:detail pill:nil pillColor:nil coordinate:CLLocationCoordinate2DMake(first.latitude, first.longitude) radius:0
-                       symbol:@"mappin" tint:LSRouteColor() traits:traits width:width];
+                       symbol:@"mappin" tint:LSRouteColor() traits:traits width:width ofRoute:YES];
     if (!self) return nil;
     NSMutableData *path = [NSMutableData data];
     if (route.pointCount >= 2) {
@@ -280,10 +286,16 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     _imageView.translatesAutoresizingMaskIntoConstraints = NO;
     _imageView.contentMode = UIViewContentModeScaleAspectFill;
     _imageView.clipsToBounds = YES;
+    // The map ends at the caption, which would hide its logo. Under the caption lies the same picture,
+    // for the glass there to take its colours from.
+    _underlay = [[UIImageView alloc] init];
+    _underlay.translatesAutoresizingMaskIntoConstraints = NO;
+    _underlay.contentMode = UIViewContentModeScaleAspectFill;
+    _underlay.clipsToBounds = YES;
     // The ring and pin are placed by frame over the map (placeOverlays).
     _ringView = [[UIImageView alloc] init];
     _pinView = [[UIImageView alloc] init];
-    for (UIImageView *view in @[_imageView, _ringView, _pinView]) {
+    for (UIImageView *view in @[_imageView, _underlay, _ringView, _pinView]) {
         view.alpha = 0;
         view.accessibilityIgnoresInvertColors = YES;
     }
@@ -296,15 +308,18 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     _fallback.textColor = UIColor.secondaryLabelColor;
     _fallback.textAlignment = NSTextAlignmentCenter;
     _fallback.hidden = YES;
-    UIVisualEffectView *caption = LSGlassView(0, NO);
+    UIVisualEffectView *caption = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]];
+    caption.translatesAutoresizingMaskIntoConstraints = NO;
     UIStackView *text = _captionText;
     [caption.contentView addSubview:text];
-    for (UIView *view in @[_imageView, _ringView, _pinView, _spinner, _fallback, caption]) [self.view addSubview:view];
+    for (UIView *view in @[_imageView, _ringView, _pinView, _spinner, _fallback, _underlay, caption]) [self.view addSubview:view];
     [NSLayoutConstraint activateConstraints:@[
         [_imageView.topAnchor constraintEqualToAnchor:self.view.topAnchor],
         [_imageView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [_imageView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [_imageView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [_imageView.bottomAnchor constraintEqualToAnchor:caption.topAnchor],
+        [_underlay.topAnchor constraintEqualToAnchor:caption.topAnchor], [_underlay.bottomAnchor constraintEqualToAnchor:caption.bottomAnchor],
+        [_underlay.leadingAnchor constraintEqualToAnchor:caption.leadingAnchor], [_underlay.trailingAnchor constraintEqualToAnchor:caption.trailingAnchor],
         [_spinner.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
         [_spinner.centerYAnchor constraintEqualToAnchor:caption.topAnchor constant:-MAX(self.preferredContentSize.height - _captionHeight, 40) / 2],
         [_fallback.centerYAnchor constraintEqualToAnchor:_spinner.centerYAnchor],
@@ -327,7 +342,7 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
 // The ring and pin sit on the place in the map image, wherever aspect fill puts that image.
 - (void)placeOverlays {
     LSSavedPreviewImages *images = _images;
-    CGSize bounds = self.view.bounds.size, size = images.map.size;
+    CGSize bounds = _imageView.bounds.size, size = images.map.size;
     if (!images || size.width <= 0 || size.height <= 0 || bounds.width <= 0 || bounds.height <= 0) return;
     CGFloat scale = MAX(bounds.width / size.width, bounds.height / size.height);
     CGPoint center = CGPointMake((bounds.width - size.width * scale) / 2 + images.point.x * scale,
@@ -345,8 +360,9 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     [_snapshotter cancel];
     _snapshotter = nil;
 }
+- (CGSize)mapSize { return CGSizeMake(self.preferredContentSize.width, MAX(self.preferredContentSize.height - _captionHeight, 40)); }
 - (void)loadRouteSnapshot {
-    CGSize size = self.preferredContentSize;
+    CGSize size = [self mapSize];
     CGFloat scale = _traits.displayScale > 0 ? _traits.displayScale : 2;
     BOOL dark = _traits.userInterfaceStyle == UIUserInterfaceStyleDark;
     NSString *key = [NSString stringWithFormat:@"route|%@|%d|%.0fx%.0f@%.0f", _routeKey, dark, size.width, size.height, scale];
@@ -357,9 +373,9 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     NSUInteger count = path.length / sizeof(CLLocationCoordinate2D);
     if (count < 2) { [self showFallback]; return; }
     const CLLocationCoordinate2D *coordinates = path.bytes;
-    MKMapRect bounds = [MKPolyline polylineWithCoordinates:coordinates count:count].boundingMapRect;
+    MKMapRect bounds = LSPolyline(coordinates, count).boundingMapRect;
     CGFloat margin = 28;
-    CGFloat width = MAX(size.width - 2 * margin, 40), height = MAX(size.height - _captionHeight - 2 * margin, 40);
+    CGFloat width = MAX(size.width - 2 * margin, 40), height = MAX(size.height - 2 * margin, 40);
     double minimum = 400 * MKMapPointsPerMeterAtLatitude(coordinates[0].latitude);
     double perPoint = MAX(MAX(bounds.size.width / width, bounds.size.height / height), minimum / width);
     MKMapPoint center = MKMapPointMake(MKMapRectGetMidX(bounds), MKMapRectGetMidY(bounds));
@@ -418,11 +434,10 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
 }
 - (void)loadSnapshot {
     if (_routePath) { [self loadRouteSnapshot]; return; }
-    CGSize size = self.preferredContentSize;
+    CGSize size = [self mapSize];
     CGFloat scale = _traits.displayScale > 0 ? _traits.displayScale : 2;
     BOOL dark = _traits.userInterfaceStyle == UIUserInterfaceStyleDark;
-    // The pin sits in the middle of the map the caption leaves uncovered.
-    CGFloat pinY = round(MAX(size.height - _captionHeight, size.height * 0.4) / 2);
+    CGFloat pinY = round(size.height / 2);
     NSString *key = [NSString stringWithFormat:@"%.6f,%.6f|%.0f|%d|%.0fx%.0f@%.0f|%.0f|%@", _coordinate.latitude, _coordinate.longitude, _radius, dark, size.width, size.height, scale, pinY, _symbol];
     NSCache<NSString *, LSSavedPreviewImages *> *cache = LSSavedSnapshotCache();
     LSSavedPreviewImages *cached = [cache objectForKey:key];
@@ -478,17 +493,18 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     [_spinner stopAnimating];
     _images = images;
     _imageView.image = images.map;
+    _underlay.image = images.map;
     _ringView.image = images.ring;
     _ringView.hidden = !images.ring;
     _pinView.image = images.pin;
     [self placeOverlays];
-    UIImageView *map = _imageView, *ring = _ringView, *pin = _pinView;
-    if (!LSMapAnimationsEnabled()) { map.alpha = 1; pin.alpha = 1; ring.alpha = 1; return; }
+    UIImageView *map = _imageView, *under = _underlay, *ring = _ringView, *pin = _pinView;
+    if (!LSMapAnimationsEnabled()) { map.alpha = 1; under.alpha = 1; pin.alpha = 1; ring.alpha = 1; return; }
     // The map and pin come in together. The wander circle follows a moment later and settles
     // from slightly smaller, so it reads as the area the spot moves in rather than part of the map.
     NSTimeInterval fade = animated ? 0.25 : 0;
-    if (animated) [UIView animateWithDuration:fade animations:^{ map.alpha = 1; pin.alpha = 1; }];
-    else { map.alpha = 1; pin.alpha = 1; }
+    if (animated) [UIView animateWithDuration:fade animations:^{ map.alpha = 1; under.alpha = 1; pin.alpha = 1; }];
+    else { map.alpha = 1; under.alpha = 1; pin.alpha = 1; }
     if (!images.ring) return;
     ring.transform = CGAffineTransformMakeScale(0.92, 0.92);
     [UIView animateWithDuration:0.3 delay:fade + 0.15 options:UIViewAnimationOptionCurveEaseOut animations:^{ ring.alpha = 1; } completion:nil];
@@ -587,6 +603,7 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     moreStyle.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleBody scale:UIImageSymbolScaleLarge];
     moreStyle.baseForegroundColor = UIColor.secondaryLabelColor;
     _moreButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    LSCapSymbol(_moreButton);
     _moreButton.configuration = moreStyle;
     _moreButton.showsMenuAsPrimaryAction = YES;
     // A minimum 44 pt accessory for touch and Switch Control; VoiceOver uses the row's actions.
@@ -635,7 +652,7 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
         self.coordinateLabel.text = text;
         return;
     }
-    UIFont *strong = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleCaption2] scaledFontForFont:[UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightSemibold]];
+    UIFont *strong = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleCaption2] scaledFontForFont:[UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightSemibold] maximumPointSize:mono.pointSize];
     self.coordinateLabel.attributedText = LSSavedHighlighted(text, match, mono, strong);
 }
 - (void)layoutSubviews {
@@ -762,7 +779,10 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     self.savedTable.estimatedRowHeight = 76;
     self.savedTable.sectionHeaderHeight = UITableViewAutomaticDimension;
     self.savedTable.estimatedSectionHeaderHeight = 48;
-    self.savedTable.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    self.savedTable.backgroundColor = UIColor.clearColor;
+    // Cards as wide as the planner's.
+    self.savedTable.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, 12, 0, 12);
+    self.savedTable.insetsLayoutMarginsFromSafeArea = NO;
     self.savedTable.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     self.savedHeldCoordinate = kCLLocationCoordinate2DInvalid;
     self.savedReferenceCoordinate = kCLLocationCoordinate2DInvalid;
@@ -794,7 +814,7 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     UISearchTextField *filter = [[UISearchTextField alloc] init];
     filter.translatesAutoresizingMaskIntoConstraints = NO;
     filter.placeholder = @"Filter places";
-    filter.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    filter.font = LSFont(UIFontTextStyleBody, UIFontWeightRegular, 28);
     filter.adjustsFontForContentSizeCategory = YES;
     filter.returnKeyType = UIReturnKeyDone;
     filter.autocorrectionType = UITextAutocorrectionTypeNo;
@@ -808,8 +828,11 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     self.savedFilterField = filter;
     self.savedHint = LSLabel(@"", UIFontTextStyleFootnote);
     self.savedHint.textColor = UIColor.secondaryLabelColor;
-    self.savedHint.hidden = YES;
-    UIStackView *content = LSStack(@[self.savedEmptyHolder, self.savedTip, filter, self.savedHint], LSSpaceM);
+    UIStackView *hint = LSStack(@[self.savedHint], 0);
+    hint.layoutMarginsRelativeArrangement = YES;
+    hint.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, LSSpaceL, 0, LSSpaceL); // Under the section titles' start.
+    hint.hidden = YES;
+    UIStackView *content = LSStack(@[self.savedEmptyHolder, self.savedTip, filter, hint], LSSpaceM);
     // Inset to line up with the inset-grouped sections below.
     UIView *header = [[UIView alloc] init];
     [header addSubview:content];
@@ -817,8 +840,8 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     bottom.priority = 999;
     [NSLayoutConstraint activateConstraints:@[
         [content.topAnchor constraintEqualToAnchor:header.topAnchor constant:4],
-        [content.leadingAnchor constraintEqualToAnchor:header.layoutMarginsGuide.leadingAnchor constant:4],
-        [content.trailingAnchor constraintEqualToAnchor:header.layoutMarginsGuide.trailingAnchor constant:-4],
+        [content.leadingAnchor constraintEqualToAnchor:header.layoutMarginsGuide.leadingAnchor],
+        [content.trailingAnchor constraintEqualToAnchor:header.layoutMarginsGuide.trailingAnchor],
         bottom
     ]];
     header.preservesSuperviewLayoutMargins = YES;
@@ -833,6 +856,10 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
 - (void)layoutSavedHeader {
     BOOL large = [self savedUsesLargeText];
     for (UITableViewHeaderFooterView *header in self.savedSectionHeaders) [(LSSavedSectionHeader *)header applyLarge:large];
+    // The line above the list begins where the titles in it do.
+    CGFloat start = self.savedSectionHeaders.firstObject.contentView.directionalLayoutMargins.leading;
+    UIStackView *hint = (UIStackView *)self.savedHint.superview;
+    if (start > 0 && fabs(hint.directionalLayoutMargins.leading - start) > 0.5) hint.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, start, 0, start);
     LSSizeTableHeader(self.savedTable, self.savedToolbar);
 }
 - (void)savedHeaderChangedAnimated:(BOOL)animated {
@@ -1095,7 +1122,7 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     }
     self.savedHint.text = text;
     self.savedHint.accessibilityLabel = spoken ?: text;
-    self.savedHint.hidden = text.length == 0;
+    self.savedHint.superview.hidden = text.length == 0;
 }
 // Only when some row shows a distance: the applied spot's own row shows none.
 - (BOOL)savedShowsDistances {
@@ -1265,7 +1292,7 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
         [spoken addObject:place.radius > 0 ? [NSString stringWithFormat:@"Wanders within %@ meters", LSFormatDecimal(place.radius, 0)] : @"Doesn’t wander"];
     }
     if (match) [spoken addObject:[NSString stringWithFormat:@"Saved as %@", match.name]];
-    cell.detailLabel.text = [line componentsJoinedByString:@" · "];
+    cell.detailLabel.text = LSJoinFacts(line);
     cell.detailLabel.textColor = UIColor.secondaryLabelColor;
     LSSetHidden(cell.detailLabel, line.count == 0, NO);
     // Kept at accessibility sizes too, wrapping onto a second line when it must.
@@ -1324,6 +1351,11 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     LSSavedSectionHeader *header = (LSSavedSectionHeader *)self.savedSectionHeaders[section];
     [header applyLarge:[self savedUsesLargeText]];
     return header;
+}
+// What changed while a row stood open waited for it to close.
+- (void)tableView:(UITableView *)table didEndEditingRowAtIndexPath:(NSIndexPath *)path {
+    (void)path;
+    if (table == self.savedTable && !self.savedReordering && !self.closed) [self reconfigureVisibleSavedRows];
 }
 - (CGFloat)tableView:(UITableView *)table heightForHeaderInSection:(NSInteger)section {
     if (table != self.savedTable) return UITableViewAutomaticDimension;
@@ -1788,7 +1820,7 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     __weak UIAlertController *weakAlert = alert;
     __weak typeof(self) weakSelf = self;
     UIAlertAction *save = [UIAlertAction actionWithTitle:@"Set radius" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-        NSNumber *number = LSParseDecimal(weakAlert.textFields.firstObject.text, NSLocale.currentLocale);
+        NSNumber *number = LSParseQuantity(weakAlert.textFields.firstObject.text, NSLocale.currentLocale);
         if (number && number.doubleValue >= 1 && number.doubleValue <= 1000) [weakSelf setRadius:number.doubleValue forPlace:place];
         else [weakSelf showMessage:@"Enter a radius from 1 to 1,000 meters." symbol:@"exclamationmark.triangle.fill"];
     }];
@@ -1896,21 +1928,22 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
         [parts addObject:spoken ? @"recorded track" : @"track"];
     } else {
         // Legs can each have their own path (#28): "roads and streets on foot".
-        NSDictionary<NSString *, NSString *> *names = @{@"driving": @"roads", @"walking": @"streets on foot", @"direct": @"off the streets"};
-        NSMutableOrderedSet<NSString *> *paths = [NSMutableOrderedSet orderedSetWithObject:names[route.path] ?: names[@"walking"]];
+        NSDictionary<NSString *, NSString *> *names = @{@"driving": @"roads", @"walking": @"streets on foot", @"direct": @"straight line"};
+        NSMutableOrderedSet<NSString *> *paths = [NSMutableOrderedSet orderedSet];
+        if (!route.legs.count) [paths addObject:names[route.path] ?: names[@"walking"]];
         for (LSArchivedLeg *leg in route.legs) [paths addObject:names[leg.path] ?: names[@"walking"]];
         [parts addObject:[NSListFormatter localizedStringByJoiningStrings:paths.array]];
     }
     NSString *ago = LSSavedAgo(route.createdAt);
     [parts addObject:spoken ? [NSString stringWithFormat:@"saved %@", ago] : ago];
-    NSString *text = [parts componentsJoinedByString:spoken ? @", " : @" · "];
-    return LSSavedCapitalized(text);
+    return LSSavedCapitalized(spoken ? [parts componentsJoinedByString:@", "] : LSJoinFacts(parts));
 }
 - (NSString *)savedRouteEnds:(LSRouteArchive *)route rtl:(BOOL)rtl {
     return [NSString stringWithFormat:@"%@ %@ %@", route.places.firstObject.name, rtl ? @"←" : @"→", route.places.lastObject.name];
 }
 - (void)configureSavedRouteCell:(LSSavedRowCell *)cell route:(LSRouteArchive *)route key:(NSString *)key {
-    NSString *symbol = route.fromTrack ? @"point.topleft.down.to.point.bottomright.curvepath" : ([route.path isEqualToString:@"driving"] ? @"car.fill" : ([route.path isEqualToString:@"direct"] ? @"scribble" : @"figure.walk"));
+    NSString *path = route.legs.firstObject.path ?: route.path;
+    NSString *symbol = route.fromTrack ? @"point.topleft.down.to.point.bottomright.curvepath" : ([path isEqualToString:@"driving"] ? @"car.fill" : ([path isEqualToString:@"direct"] ? @"scribble" : @"figure.walk"));
     [cell setBadgeSymbol:symbol color:LSRouteColor() muted:NO];
     NSString *filter = [self savedFilterText];
     [cell setTitle:route.name color:UIColor.labelColor match:LSSavedMatchRange(route.name, filter, YES)];
@@ -1929,7 +1962,9 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     } else {
         cell.coordinateLabel.attributedText = LSSavedHighlighted(ends, match, font, LSFont(UIFontTextStyleCaption1, UIFontWeightSemibold, 24));
     }
-    LSSetHidden(cell.coordinateLabel, NO, NO);
+    // A route that kept its first name says it there already.
+    BOOL told = [route.name isEqualToString:[NSString stringWithFormat:@"%@ to %@", route.places.firstObject.name, route.places.lastObject.name]];
+    LSSetHidden(cell.coordinateLabel, told, NO);
     LSSetHidden(cell.appliedPill, YES, NO);
     LSSetHidden(cell.savedPill, YES, NO);
     cell.moreButton.menu = [self menuForSavedRoute:route];

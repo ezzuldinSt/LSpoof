@@ -9,14 +9,28 @@
 
 static const CGFloat kLSGrabberRoom = 14; // Above the content, with the grabber in it.
 static const CGFloat kLSPanelGap = 10;
+static const CGFloat kLSPanelSide = 12; // Cards and fields end where the buttons below them do.
+static const LSFadeEdges kLSPanelFade = {16, 20, 0};
 
 // The panel's inside. It decides which drags move the panel.
 @interface LSSheetBody : UIView <UIGestureRecognizerDelegate>
 @property (nonatomic, weak) UIScrollView *scroll;
 @property (nonatomic, weak) UITableView *table;
+@property (nonatomic, weak) UIView *grabber;
+@property (nonatomic) BOOL fromGrabber; // The touch that moves the panel began on its handle.
 @end
 @implementation LSSheetBody
+// The handle takes touches over 44 pt, except where something else to tap reaches up to it.
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event], *grabber = self.grabber;
+    CGRect area = grabber.frame;
+    area.size.height = 44;
+    if (!hit || hit == grabber || !CGRectContainsPoint(area, point)) return hit;
+    for (UIView *view = hit; view && view != self; view = view.superview) if ([view isKindOfClass:UIControl.class] || [view isKindOfClass:UITableViewCell.class]) return hit;
+    return grabber;
+}
 - (BOOL)gestureRecognizer:(__unused UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+    self.fromGrabber = touch.view == self.grabber;
     // Sliding a speed, and moving a row by its handle while the list is being reordered.
     BOOL control = NO;
     for (UIView *view = touch.view; view && view != self; view = view.superview) {
@@ -43,7 +57,7 @@ static const CGFloat kLSPanelGap = 10;
 static BOOL LSLeavesDragToPanel(UIScrollView *scroll, UIGestureRecognizer *gesture) {
     return gesture == scroll.panGestureRecognizer && scroll.contentOffset.y <= 0.5 && [scroll.panGestureRecognizer velocityInView:scroll].y > 0;
 }
-@interface LSSheetScroll : UIScrollView
+@interface LSSheetScroll : LSFadingScrollView
 @end
 @implementation LSSheetScroll
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gesture {
@@ -98,15 +112,8 @@ static BOOL LSLeavesDragToPanel(UIScrollView *scroll, UIGestureRecognizer *gestu
 
 - (void)buildSheet {
     LSSheetBody *body = [[LSSheetBody alloc] init];
-    // Behind the glass, not in it: glass lets the map shine through whatever stands on it.
-    UIView *solid = [[UIView alloc] init];
-    solid.translatesAutoresizingMaskIntoConstraints = NO;
-    solid.layer.cornerRadius = 38;
-    solid.layer.cornerCurve = kCACornerCurveContinuous;
-    solid.userInteractionEnabled = NO;
-    solid.backgroundColor = UIColor.systemGroupedBackgroundColor;
-    solid.alpha = 0;
-    UIScrollView *scroll = [[LSSheetScroll alloc] init];
+    LSSheetScroll *scroll = [[LSSheetScroll alloc] init];
+    scroll.fade = kLSPanelFade;
     scroll.translatesAutoresizingMaskIntoConstraints = NO;
     scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     scroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
@@ -128,30 +135,30 @@ static BOOL LSLeavesDragToPanel(UIScrollView *scroll, UIGestureRecognizer *gestu
     for (UIView *view in @[scroll, grabber]) [body addSubview:view];
     body.scroll = scroll;
     body.table = self.savedTable;
+    body.grabber = grabber;
+    ((LSSheetTable *)self.savedTable).fade = kLSPanelFade;
     self.sheetBody = body;
     UIView *sheet = LSGlassPanel(body, 38, 0);
-    [sheet insertSubview:solid atIndex:0];
     [self.view insertSubview:sheet belowSubview:self.footerView];
     self.sheet = sheet;
     self.sheetScroll = scroll;
     self.sheetStack = stack;
-    self.sheetSolid = solid;
     self.sheetGrabber = grabber;
     self.sheetTop = [sheet.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:300];
     NSLayoutConstraint *end = [scroll.bottomAnchor constraintEqualToAnchor:self.footerView.topAnchor];
     end.priority = 999;
+    // Gives way to the footer: turned on its side, the screen is lower than where the panel stood.
+    self.sheetTop.priority = 998;
     [NSLayoutConstraint activateConstraints:@[
         self.sheetTop, end,
         [sheet.leadingAnchor constraintEqualToAnchor:self.footerView.leadingAnchor],
         [sheet.trailingAnchor constraintEqualToAnchor:self.footerView.trailingAnchor],
         [sheet.bottomAnchor constraintEqualToAnchor:self.footerView.bottomAnchor],
-        [solid.topAnchor constraintEqualToAnchor:sheet.topAnchor], [solid.bottomAnchor constraintEqualToAnchor:sheet.bottomAnchor],
-        [solid.leadingAnchor constraintEqualToAnchor:sheet.leadingAnchor], [solid.trailingAnchor constraintEqualToAnchor:sheet.trailingAnchor],
         [grabber.topAnchor constraintEqualToAnchor:body.topAnchor], [grabber.centerXAnchor constraintEqualToAnchor:body.centerXAnchor],
         [grabber.widthAnchor constraintEqualToConstant:120], [grabber.heightAnchor constraintEqualToConstant:28],
         [scroll.topAnchor constraintEqualToAnchor:body.topAnchor constant:kLSGrabberRoom],
-        [scroll.leadingAnchor constraintEqualToAnchor:body.leadingAnchor constant:10],
-        [scroll.trailingAnchor constraintEqualToAnchor:body.trailingAnchor constant:-10],
+        [scroll.leadingAnchor constraintEqualToAnchor:body.leadingAnchor constant:kLSPanelSide],
+        [scroll.trailingAnchor constraintEqualToAnchor:body.trailingAnchor constant:-kLSPanelSide],
         [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],
         [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
         [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
@@ -235,18 +242,23 @@ static BOOL LSLeavesDragToPanel(UIScrollView *scroll, UIGestureRecognizer *gestu
         else [self.sheetStack insertArrangedSubview:place atIndex:0];
     }
     LSSetPanelGlass(place, side);
+    // The words stand in by as much as those on the planner's cards.
+    self.placeStack.directionalLayoutMargins = side ? NSDirectionalEdgeInsetsMake(16, 16, 16, 16) : NSDirectionalEdgeInsetsMake(16, 0, 16, 0);
+    NSDirectionalEdgeInsets words = NSDirectionalEdgeInsetsMake(0, side ? 0 : 16, 0, side ? 0 : 16);
+    self.placeInfo.directionalLayoutMargins = words;
+    ((UIStackView *)self.realNoticeLabel.superview).directionalLayoutMargins = words;
     self.placeScroll.scrollEnabled = side;
     LSSheetTable *table = self.savedTable;
-    home = side ? self.view : self.sheetBody;
+    home = side ? self.sideBody : self.sheetBody;
     table.inPanel = !side;
-    table.backgroundColor = side ? UIColor.systemGroupedBackgroundColor : UIColor.clearColor;
     if (table.superview == home) return;
     [table removeFromSuperview];
     if (side) {
-        // Its sides are among the side panel's constraints.
-        [home insertSubview:table belowSubview:self.chromeView];
-        self.savedBottom = [table.bottomAnchor constraintEqualToAnchor:home.bottomAnchor];
-        [NSLayoutConstraint activateConstraints:@[[table.topAnchor constraintEqualToAnchor:self.chromeView.bottomAnchor constant:6], self.savedBottom]];
+        [home addSubview:table];
+        [NSLayoutConstraint activateConstraints:@[
+            [table.topAnchor constraintEqualToAnchor:home.topAnchor], [table.bottomAnchor constraintEqualToAnchor:home.bottomAnchor],
+            [table.leadingAnchor constraintEqualToAnchor:home.leadingAnchor], [table.trailingAnchor constraintEqualToAnchor:home.trailingAnchor]
+        ]];
     } else {
         [home insertSubview:table belowSubview:self.sheetGrabber];
         NSLayoutConstraint *end = [table.bottomAnchor constraintEqualToAnchor:self.footerView.topAnchor];
@@ -256,6 +268,7 @@ static BOOL LSLeavesDragToPanel(UIScrollView *scroll, UIGestureRecognizer *gestu
             [table.leadingAnchor constraintEqualToAnchor:home.leadingAnchor], [table.trailingAnchor constraintEqualToAnchor:home.trailingAnchor]
         ]];
     }
+    LSRenewCards(table);
 }
 
 // In the panel the planner's numbers come first and stand on it without a card of their own.
@@ -273,12 +286,15 @@ static BOOL LSLeavesDragToPanel(UIScrollView *scroll, UIGestureRecognizer *gestu
     [self.routeToolsWrap removeFromSuperview];
     [side ? self.routeStatusStack : self.routeCardsStack addArrangedSubview:self.routeToolsWrap];
     [self trimRouteStatus];
+    // On the panel itself they are as wide as every other button.
+    for (UIButton *button in self.routeStatusButtons) LSSetButtonReach(button, side ? 0 : 16);
     for (UIView *card in @[self.progressPanel, self.routeStatusCard]) card.backgroundColor = side ? LSCardColor() : UIColor.clearColor;
+    LSRenewCards(self.panelsStack);
 }
 
 // "Route ready" needs no words over a map that shows it, above a button that says Start.
 - (void)trimRouteStatus {
-    BOOL trimmed = !self.sideLayout && self.fetchedRoute && self.routeFeedbackTone == LSRouteToneSuccess;
+    BOOL trimmed = !self.sideLayout && self.fetchedRoute && self.routeFeedbackTone == LSRouteToneSuccess && [self.routeFeedback.text hasPrefix:@"Route ready"];
     if (self.routeFeedbackWrap.hidden != trimmed) self.routeFeedbackWrap.hidden = trimmed;
 }
 
@@ -304,23 +320,26 @@ static BOOL LSLeavesDragToPanel(UIScrollView *scroll, UIGestureRecognizer *gestu
     if (self.tab == LSPickerTabLocation && height != LSSheetLow) {
         // As tall as the place card. With very large text half leaves some of the map.
         CGFloat all = MAX(highest, foot - self.locationDetails.bounds.size.height);
-        return height == LSSheetFull ? all : MAX(all, highest + 150);
+        return height == LSSheetFull ? all : MIN(foot, MAX(all, highest + 150));
     }
     UIView *lead = self.tab == LSPickerTabLocation ? self.placeInfo : [self sheetLead];
     BOOL card = lead == self.progressPanel || lead == self.recordCard;
     CGFloat reach = CGRectGetMaxY([lead convertRect:lead.bounds toView:self.sheetStack]) + (card ? 0 : 3);
     // A quarter of the screen at least stays with the map, also with very large text.
-    CGFloat low = MAX(foot - reach, highest + whole * 0.25);
+    CGFloat low = MIN(foot, MAX(foot - reach, highest + whole * 0.25));
     return height == LSSheetLow ? low : MAX(highest, MIN(middle, low - 90));
 }
 
 - (void)setSheetEdge:(CGFloat)top {
     if (fabs(self.sheetTop.constant - top) > 0.25) self.sheetTop.constant = top;
-    // Glass over the map, thicker the more there is to read on it; behind the whole planner the map
-    // would only be noise.
+    // Glass over the map, thicker the more there is to read on it. At full it is as thick as a sheet's.
     CGFloat low = [self sheetTopAt:LSSheetLow], half = [self sheetTopAt:LSSheetHalf], full = [self sheetTopAt:LSSheetFull];
     double rise = low - half < 1 ? 1 : MIN(1, MAX(0, (low - top) / (low - half))), rest = half - full < 1 ? self.tab != LSPickerTabLocation : MIN(1, MAX(0, (half - top) / (half - full)));
-    self.sheetSolid.alpha = 0.2 + 0.3 * rise + 0.5 * rest;
+    LSSetPanelGround(self.sheet, 0.2 + 0.3 * rise + 0.2 * rest);
+    // Low ends right under a line of text, and nothing goes on there.
+    LSFadeEdges fade = kLSPanelFade;
+    fade.bottom *= rise;
+    for (LSFadingScrollView *list in @[self.sheetScroll, self.savedTable]) if (fabs(list.fade.bottom - fade.bottom) > 0.5) list.fade = fade;
 }
 
 // From the layout pass: where the panel belongs, and how far down the map is free.
@@ -339,6 +358,8 @@ static BOOL LSLeavesDragToPanel(UIScrollView *scroll, UIGestureRecognizer *gestu
     self.sheetScroll.scrollEnabled = self.sheetHeight == LSSheetFull;
     self.savedTable.scrollEnabled = self.sideLayout || self.sheetHeight == LSSheetFull;
     self.sheetGrabber.accessibilityValue = @[@"Low", @"Half", @"Full"][self.sheetHeight];
+    // VoiceOver does not go on to a map that lies behind the whole panel.
+    self.scroll.accessibilityElementsHidden = self.sheetShown && self.sheetHeight == LSSheetFull && self.tab != LSPickerTabLocation;
 }
 
 // Each tab keeps the height it was left at. Saved is a list, so it starts at full.
@@ -360,6 +381,9 @@ static BOOL LSLeavesDragToPanel(UIScrollView *scroll, UIGestureRecognizer *gestu
 - (void)setSheetHeight:(LSSheetHeight)height speed:(CGFloat)speed animated:(BOOL)animated {
     CLLocationCoordinate2D middle = [self.mapView convertPoint:[self middleOfFreeMap] toCoordinateFromView:self.mapView];
     BOOL moved = height != LSSheetFull && height != self.sheetRest;
+    // A message over the map would end up on the header; and lower down no field is in sight.
+    if (height == LSSheetFull && self.sheetHeight != height && self.sheetShown) LSDismissToast(self.view);
+    if (height != LSSheetFull && self.sheetShown) [self.view endEditing:YES];
     self.sheetHeight = height;
     if (height != LSSheetFull) self.sheetRest = height;
     [self sheetHeightChanged];
@@ -415,6 +439,8 @@ static BOOL LSLeavesDragToPanel(UIScrollView *scroll, UIGestureRecognizer *gestu
 
 #pragma mark - Dragging
 
+- (BOOL)dragsByGrabber:(UIPanGestureRecognizer *)drag { return drag != self.sheetFooterDrag && ((LSSheetBody *)self.sheetBody).fromGrabber; }
+
 - (void)sheetDragged:(UIPanGestureRecognizer *)drag {
     if (!self.sheetShown) return;
     CGFloat y = [drag translationInView:self.view].y, speed = [drag velocityInView:self.view].y;
@@ -422,7 +448,7 @@ static BOOL LSLeavesDragToPanel(UIScrollView *scroll, UIGestureRecognizer *gestu
     switch (drag.state) {
         case UIGestureRecognizerStateBegan:
             // At full height the content scrolls first, unless the drag starts on the grabber or the footer.
-            if (self.sheetHeight == LSSheetFull && drag != self.sheetFooterDrag &&
+            if (self.sheetHeight == LSSheetFull && drag != self.sheetFooterDrag && ![self dragsByGrabber:drag] &&
                 CGRectContainsPoint(self.sheetContent.bounds, [drag locationInView:self.sheetContent])) break;
             [self beginSheetDragAt:y];
             break;
@@ -431,7 +457,7 @@ static BOOL LSLeavesDragToPanel(UIScrollView *scroll, UIGestureRecognizer *gestu
                 if (self.sheetContent.contentOffset.y > 0 || speed <= 0) break;
                 [self beginSheetDragAt:y];
             }
-            if (self.sheetHeight == LSSheetFull && self.sheetContent.contentOffset.y != 0) self.sheetContent.contentOffset = CGPointZero;
+            if (self.sheetHeight == LSSheetFull && self.sheetContent.contentOffset.y != 0 && ![self dragsByGrabber:drag]) self.sheetContent.contentOffset = CGPointZero;
             CGFloat top = self.sheetDragTop + y - self.sheetDragFrom;
             if (top < full) top = full - (full - top) * 0.25;
             if (top > low) top = low + (top - low) * 0.25;
@@ -457,7 +483,7 @@ static BOOL LSLeavesDragToPanel(UIScrollView *scroll, UIGestureRecognizer *gestu
 }
 
 - (void)beginSheetDragAt:(CGFloat)y {
-    [self.speedView endEditing:YES];
+    [self.view endEditing:YES];
     self.sheetDragging = YES;
     self.sheetDragFrom = y;
     self.sheetDragTop = self.sheetTop.constant;

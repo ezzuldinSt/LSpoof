@@ -9,6 +9,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^chosen)(double kmh, BOOL tapped);
 // The speed under the thumb or in the field, before it is used.
 @property (nonatomic, copy, nullable) void (^previewed)(double kmh);
+@property (nonatomic, copy, nullable) dispatch_block_t settled; // It was previewed, and stays what it was.
 // The keyboard comes or goes.
 @property (nonatomic, copy, nullable) dispatch_block_t typingChanged;
 @property (nonatomic, readonly) BOOL typing;

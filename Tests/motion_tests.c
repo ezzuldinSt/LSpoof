@@ -634,6 +634,7 @@ static void testTraffic(void) {
 }
 
 static void testSpeedSlider(void) {
+    for (int miles = 0; miles < 2; miles++) CHECK(fabs(LSSpeedShown(LSSpeedAtPosition(1, miles), miles) - LSSpeedShownMaximum(miles)) < 1e-6, "the right end is the most there is (%.2f)", LSSpeedShown(LSSpeedAtPosition(1, miles), miles));
     bool rising = true, back = true;
     double last = -1;
     for (double kmh = 1; kmh <= 500; kmh += 0.5) {
@@ -740,6 +741,28 @@ static void testLineArrows(void) {
     CHECK((count == 10 || count == 11) && arrows[0].x > 5e8 - 1e-3 && arrows[count - 1].x < 5e8 + 900 + 1e-3, "far along a long line (%zu)", count);
 }
 
+// Stops closer together than one step: those without a wait are passed, and the next still counts.
+static void testCloseStops(void) {
+    Path path = makeLine(400, 5);
+    double stops[] = {100, 100.5, 101}, dwell[] = {-1, -1, -1}, waits[] = {0, 0, 20};
+    LSMotionRoute route = {.cumulative = path.cum, .cornerRadius = path.radius, .count = path.count, .stopDistance = stops, .stopDwell = dwell, .stopCount = 3, .stopWait = waits};
+    for (int smooth = 0; smooth < 2; smooth++) {
+        LSMotionParams params = driving(smooth);
+        LSMotionState state;
+        LSMotionReset(&state);
+        double waited = 0, at = NAN, last = 0;
+        bool back = false;
+        for (int i = 0; i < 4000 && !state.finished; i++) {
+            LSMotionStep(&route, &params, &state, 0.25);
+            back = back || state.covered < last - 1e-9;
+            last = state.covered;
+            if (state.dwelling) { waited += 0.25; at = state.covered; }
+        }
+        CHECK(state.finished && !back && fabs(at - 101) < 1e-6 && fabs(waited - 20) < 0.6, "waits at the third of three close stops (%.2f m, %.2f s)", at, waited);
+    }
+    freePath(&path);
+}
+
 int main(void) {
     testRoadLimits();
     testHalts();
@@ -756,6 +779,7 @@ int main(void) {
     testConstantSpeed();
     testSmoothMotion();
     testStops();
+    testCloseStops();
     testRecordedPace();
     testSeekAndGuards();
     testLegFill();

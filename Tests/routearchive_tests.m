@@ -339,6 +339,11 @@ static void TestStore(void) {
     invalid.places = @[];
     CHECK(![store addRoute:invalid], "an invalid route is refused");
 
+    LSRouteArchive *learned = Named(@"Learned");
+    CHECK([store replaceRouteWithID:second.identifier by:learned] && [[[store routeWithID:second.identifier] name] isEqualToString:@"Learned"] &&
+          store.allRoutes.count == 2 && [[[store.allRoutes objectAtIndex:0] identifier] isEqualToString:second.identifier], "a saved route is replaced in its place");
+    CHECK(![store replaceRouteWithID:@"missing" by:learned] && ![store replaceRouteWithID:second.identifier by:invalid], "bad replacements are refused");
+
     LSRouteStore *reloaded = [[LSRouteStore alloc] initWithFileURL:file];
     NSArray<LSRouteArchive *> *routes = reloaded.allRoutes;
     CHECK(routes.count == 2 && [[[routes objectAtIndex:1] name] isEqualToString:@"Renamed"], "routes survive a reload, in order");

@@ -155,6 +155,18 @@ static void TestRoundTrips(void) {
     CHECK([LSTrackIO FITDataForPoints:untimed count:0 activity:nil] == nil, "FIT with no points is refused");
 }
 
+// Times between two seconds keep their part of a second.
+static void TestFractions(void) {
+    LSTrackPoint points[3];
+    FillPoints(points, 3);
+    for (int i = 0; i < 3; i++) points[i].time = 1793779200.25 + i * 1.5;
+    NSData *data = [LSTrackIO GPXDataForPoints:points count:3 name:@"Half" activity:@"running"];
+    NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    CHECK([text rangeOfString:@":00.250Z"].location != NSNotFound && [text rangeOfString:@":01.750Z"].location != NSNotFound, "milliseconds are written");
+    LSTrack *back = [LSTrackIO trackFromData:data fileName:@"half.gpx" error:NULL];
+    CHECK(back.count == 3 && fabs(back.points[1].time - points[1].time) < 0.0015, "and read back");
+}
+
 static void TestRejects(void) {
     NSString *error = nil;
     CHECK([LSTrackIO trackFromData:[NSData data] fileName:nil error:&error] == nil && [error containsString:@"empty"], "empty refused");
@@ -181,6 +193,7 @@ int main(void) {
         TestGPXRouteAndWaypoints();
         TestTCX();
         TestRoundTrips();
+        TestFractions();
         TestRejects();
         TestFileNames();
     }

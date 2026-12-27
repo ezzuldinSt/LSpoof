@@ -651,27 +651,41 @@ static LSLinkKind LSKindOfURL(NSURL *url) {
     return NO;
 }
 
+static BOOL LSEndsAfterLink(NSString *link, BOOL quoted) {
+    unichar last = [link characterAtIndex:link.length - 1];
+    if (last == '\'') return quoted;
+    if (last < 128 && strchr(".,;:!?", last)) return YES;
+    unichar opening = last == ')' ? '(' : last == ']' ? '[' : last == '}' ? '{' : 0;
+    if (!opening) return NO;
+    NSInteger open = 0;
+    for (NSUInteger index = 0; index < link.length; index++) {
+        unichar letter = [link characterAtIndex:index];
+        open += letter == opening ? 1 : letter == last ? -1 : 0;
+    }
+    return open < 0;
+}
+
 + (NSURL *)firstMapLinkInText:(NSString *)text {
     if (!text.length) return nil;
     if (text.length > 20000) text = [text substringToIndex:20000];
-    NSCharacterSet *stops = [NSCharacterSet characterSetWithCharactersInString:@" \t\r\n\"'<>`"];
+    NSCharacterSet *stops = [NSCharacterSet characterSetWithCharactersInString:@" \t\r\n\"<>`"];
     NSArray<NSString *> *prefixes = @[ @"https://", @"http://", @"comgooglemaps://", @"comgooglemapsurl://", @"maps://", @"waze://", @"geo:" ];
-    NSString *lower = text.lowercaseString;
+    // Searched as it is: lower case can have another length, as that of the Turkish dotted I has.
     NSUInteger index = 0;
-    while (index < lower.length) {
+    while (index < text.length) {
         NSUInteger best = NSNotFound;
         for (NSString *prefix in prefixes) {
-            NSRange found = [lower rangeOfString:prefix options:0 range:NSMakeRange(index, lower.length - index)];
+            NSRange found = [text rangeOfString:prefix options:NSCaseInsensitiveSearch range:NSMakeRange(index, text.length - index)];
             if (found.location != NSNotFound && found.location < best) best = found.location;
         }
         if (best == NSNotFound) break;
         NSRange end = [text rangeOfCharacterFromSet:stops options:0 range:NSMakeRange(best, text.length - best)];
         NSUInteger stop = end.location == NSNotFound ? text.length : end.location;
         NSString *candidate = [text substringWithRange:NSMakeRange(best, stop - best)];
-        // Sentence punctuation after a link is not part of it.
-        while (candidate.length && [@".,;:!?)]}" rangeOfString:[candidate substringFromIndex:candidate.length - 1]].location != NSNotFound) {
-            candidate = [candidate substringToIndex:candidate.length - 1];
-        }
+        // Sentence punctuation after a link is not part of it, nor is a bracket or a quote that opened
+        // before it. "McDonald's" and "(Eiffel+Tower)" within it are.
+        BOOL quoted = best > 0 && [text characterAtIndex:best - 1] == '\'';
+        while (candidate.length && LSEndsAfterLink(candidate, quoted)) candidate = [candidate substringToIndex:candidate.length - 1];
         NSURL *url = LSURLFromLinkString(candidate);
         if (url && [self isMapLink:url]) return url;
         index = stop > best ? stop : best + 1;
@@ -796,20 +810,19 @@ static NSString *LSPlaceParameter(LSMapLinkPlace *place) {
 }
 
 static NSString *LSMetaContent(NSString *html, NSString *property) {
-    NSString *lower = html.lowercaseString;
     NSArray<NSString *> *needles = @[ [NSString stringWithFormat:@"property=\"%@\"", property], [NSString stringWithFormat:@"name=\"%@\"", property] ];
     for (NSString *needle in needles) {
-        NSRange found = [lower rangeOfString:needle];
+        NSRange found = [html rangeOfString:needle options:NSCaseInsensitiveSearch];
         if (found.location == NSNotFound) continue;
         // The content attribute can come before or after; look inside this tag only.
-        NSRange tagStart = [lower rangeOfString:@"<" options:NSBackwardsSearch range:NSMakeRange(0, found.location)];
-        NSRange tagEnd = [lower rangeOfString:@">" options:0 range:NSMakeRange(found.location, lower.length - found.location)];
+        NSRange tagStart = [html rangeOfString:@"<" options:NSBackwardsSearch range:NSMakeRange(0, found.location)];
+        NSRange tagEnd = [html rangeOfString:@">" options:0 range:NSMakeRange(found.location, html.length - found.location)];
         if (tagStart.location == NSNotFound || tagEnd.location == NSNotFound) continue;
         NSRange tag = NSMakeRange(tagStart.location, tagEnd.location - tagStart.location);
-        NSRange content = [lower rangeOfString:@"content=\"" options:0 range:tag];
+        NSRange content = [html rangeOfString:@"content=\"" options:NSCaseInsensitiveSearch range:tag];
         if (content.location == NSNotFound) continue;
         NSUInteger start = NSMaxRange(content);
-        NSRange quote = [lower rangeOfString:@"\"" options:0 range:NSMakeRange(start, NSMaxRange(tag) - start)];
+        NSRange quote = [html rangeOfString:@"\"" options:0 range:NSMakeRange(start, NSMaxRange(tag) - start)];
         if (quote.location == NSNotFound) continue;
         return [html substringWithRange:NSMakeRange(start, quote.location - start)];
     }

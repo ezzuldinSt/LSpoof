@@ -358,6 +358,8 @@ static void LSInstallDelegateHooks(id delegate) {
 // movement at all, and a newly applied location waited for the next real fix. The
 // pusher delivers spoofed samples itself to managers the host is actively running.
 static char ls_pushedKey;
+static char ls_ownerKey;
+static char ls_answeredKey;
 static char ls_servicesKey;
 static NSHashTable<CLLocationManager *> *ls_activeManagers;
 static NSObject *ls_activeManagersLock;
@@ -373,8 +375,11 @@ static void LSSetManagerService(CLLocationManager *manager, LSManagerServices se
     @synchronized(ls_activeManagersLock) {
         LSManagerServices services = [objc_getAssociatedObject(manager, &ls_servicesKey) unsignedIntegerValue];
         // Delegates are called on the thread that created the manager. Only main-thread
-        // managers are pushed so delivery never happens on an unexpected thread.
-        if (active && NSThread.isMainThread) services |= service;
+        // managers are pushed so delivery never happens on an unexpected thread. Where it got its
+        // delegate tells that thread; it can be started from another.
+        NSNumber *owner = objc_getAssociatedObject(manager, &ls_ownerKey);
+        BOOL main = owner ? owner.boolValue : NSThread.isMainThread;
+        if (active && main) services |= service;
         else if (active) services = 0;
         else services &= ~service;
         objc_setAssociatedObject(manager, &ls_servicesKey, services ? @(services) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -389,6 +394,11 @@ static LSManagerServices LSActiveServices(CLLocationManager *manager) {
     }
 }
 
+static BOOL LSHasAccess(CLLocationManager *manager) {
+    CLAuthorizationStatus status = manager.authorizationStatus;
+    return status == kCLAuthorizationStatusAuthorizedAlways || status == kCLAuthorizationStatusAuthorizedWhenInUse;
+}
+
 // The host delegate that may be handed a sample the library delivers itself, or nil.
 // Authorization stays genuine: a manager without access is never answered.
 static id<CLLocationManagerDelegate> LSPushableDelegate(CLLocationManager *manager) {
@@ -396,9 +406,7 @@ static id<CLLocationManagerDelegate> LSPushableDelegate(CLLocationManager *manag
     id<CLLocationManagerDelegate> delegate = manager.delegate;
     if (!delegate || LSIsSystemClass([delegate class]) ||
         ![delegate respondsToSelector:@selector(locationManager:didUpdateLocations:)]) return nil;
-    CLAuthorizationStatus status = manager.authorizationStatus;
-    if (status != kCLAuthorizationStatusAuthorizedAlways && status != kCLAuthorizationStatusAuthorizedWhenInUse) return nil;
-    return delegate;
+    return LSHasAccess(manager) ? delegate : nil;
 }
 
 // requestLocation used to wait for a real fix, which indoors meant a long wait and then
@@ -408,7 +416,9 @@ static void LSAnswerLocationRequest(CLLocationManager *manager, void (*original)
     if ([objc_getAssociatedObject(manager, &ls_oneShotKey) boolValue]) return;
     objc_setAssociatedObject(manager, &ls_oneShotKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak CLLocationManager *weakManager = manager;
-    dispatch_async(dispatch_get_main_queue(), ^{
+    // At most once a second: an app that asks again from the answer would otherwise do nothing else.
+    double since = NSProcessInfo.processInfo.systemUptime - [objc_getAssociatedObject(manager, &ls_answeredKey) doubleValue];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(fmin(1, fmax(0, 1 - since)) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         CLLocationManager *strongManager = weakManager;
         // stopUpdatingLocation cancels a pending request.
         if (!strongManager || ![objc_getAssociatedObject(strongManager, &ls_oneShotKey) boolValue]) return;
@@ -420,6 +430,7 @@ static void LSAnswerLocationRequest(CLLocationManager *manager, void (*original)
             original(strongManager, selector);
             return;
         }
+        objc_setAssociatedObject(strongManager, &ls_answeredKey, @(NSProcessInfo.processInfo.systemUptime), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         // The installed delegate hook substitutes the current sample and records history.
         [delegate locationManager:strongManager didUpdateLocations:@[sample]];
     });
@@ -431,6 +442,8 @@ static void LSAnswerLocationRequest(CLLocationManager *manager, void (*original)
 @property (nonatomic) uint64_t lastGeneration;
 @property (nonatomic) BOOL lastSignalLost;
 @property (nonatomic) CLLocationCoordinate2D lastHeld;
+@property (nonatomic) double lastAltitude, lastCourse;
+@property (nonatomic) BOOL missed; // Something new in the background, where nothing was handed out.
 @end
 
 @implementation LSLocationPusher
@@ -447,14 +460,37 @@ static void LSAnswerLocationRequest(CLLocationManager *manager, void (*original)
         _lastHeld = kCLLocationCoordinate2DInvalid;
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(sessionChanged:)
                                                    name:LSSessionDidChangeNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cameBack:)
+                                                   name:UIApplicationDidBecomeActiveNotification object:nil];
     }
     return self;
+}
+- (void)cameBack:(NSNotification *)note {
+    (void)note;
+    if (!self.missed) return;
+    self.missed = NO;
+    LSSessionSnapshot *snapshot = [LSSessionController shared].snapshot;
+    if (snapshot.mode == LSSessionModeOff) [self handBack];
+    else [self pushSnapshot:snapshot force:YES];
+}
+// Off: the app hears of its real location at once, and not only when the phone moves on. CoreLocation
+// answers a start with where it is. In the background a restart could end what runs there.
+- (void)handBack {
+    if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) { self.missed = YES; return; }
+    NSArray<CLLocationManager *> *managers;
+    @synchronized(ls_activeManagersLock) { managers = ls_activeManagers.allObjects; }
+    for (CLLocationManager *manager in managers) {
+        objc_setAssociatedObject(manager, &ls_pushedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!(LSActiveServices(manager) & LSManagerServiceStandard) || !LSPushableDelegate(manager)) continue;
+        [manager stopUpdatingLocation];
+        [manager startUpdatingLocation];
+    }
 }
 - (void)sessionChanged:(NSNotification *)note {
     (void)note;
     LSSessionSnapshot *snapshot = [LSSessionController shared].snapshot;
     LSSessionMode mode = snapshot.mode;
-    BOOL modeChanged = mode != self.lastMode || snapshot.generation != self.lastGeneration;
+    BOOL modeChanged = mode != self.lastMode || snapshot.generation != self.lastGeneration, wasOn = self.lastMode != LSSessionModeOff;
     // Out of a tunnel the host catches up at once.
     BOOL surfaced = self.lastSignalLost && !snapshot.signalLost;
     self.lastMode = mode;
@@ -472,13 +508,20 @@ static void LSAnswerLocationRequest(CLLocationManager *manager, void (*original)
     self.timer = nil;
     if (mode != LSSessionModeStatic || !snapshot.location) {
         self.lastHeld = kCLLocationCoordinate2DInvalid;
+        // The last sample still had the speed of the drive.
+        if (mode == LSSessionModePaused && snapshot.location && modeChanged) [self pushSnapshot:snapshot force:YES];
+        else if (mode == LSSessionModeOff && wasOn) [self handBack];
         return;
     }
     CLLocationCoordinate2D held = snapshot.location.coordinate;
     BOOL moved = !CLLocationCoordinate2DIsValid(self.lastHeld) ||
         fabs(held.latitude - self.lastHeld.latitude) > 1e-7 || fabs(held.longitude - self.lastHeld.longitude) > 1e-7;
     self.lastHeld = held;
-    if (moved || modeChanged) [self pushSnapshot:snapshot force:YES];
+    // Altitude and Course in Settings count at once, too.
+    BOOL turned = fabs(snapshot.location.altitude - self.lastAltitude) > 0.01 || fabs(snapshot.location.course - self.lastCourse) > 0.01;
+    self.lastAltitude = snapshot.location.altitude;
+    self.lastCourse = snapshot.location.course;
+    if (moved || modeChanged || turned) [self pushSnapshot:snapshot force:YES];
 }
 - (void)tick {
     LSSessionSnapshot *snapshot = [LSSessionController shared].snapshot;
@@ -490,7 +533,7 @@ static void LSAnswerLocationRequest(CLLocationManager *manager, void (*original)
     // only services the OS keeps running there are pushed: standard updates the host set
     // up for the background, and significant changes with Always access.
     BOOL background = UIApplication.sharedApplication.applicationState == UIApplicationStateBackground;
-    if (background && !PersistenceManager.shared.continueInBackground) return;
+    if (background && !PersistenceManager.shared.continueInBackground) { self.missed = self.missed || force; return; }
     NSArray<CLLocationManager *> *managers;
     @synchronized(ls_activeManagersLock) { managers = ls_activeManagers.allObjects; }
     for (CLLocationManager *manager in managers) {
@@ -530,7 +573,10 @@ static void LSAnswerLocationRequest(CLLocationManager *manager, void (*original)
         LSInstallInstanceHook(managerClass, setter, ^IMP(IMP implementation) {
             void (*original)(id, SEL, id) = (void *)implementation;
             return imp_implementationWithBlock(^(CLLocationManager *manager, id delegate) {
-                if (delegate && !LSIsLibraryLocationManager(manager)) LSInstallDelegateHooks(delegate);
+                if (delegate && !LSIsLibraryLocationManager(manager)) {
+                    LSInstallDelegateHooks(delegate);
+                    objc_setAssociatedObject(manager, &ls_ownerKey, @(NSThread.isMainThread), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
                 original(manager, setter, delegate);
             });
         });
@@ -538,7 +584,8 @@ static void LSAnswerLocationRequest(CLLocationManager *manager, void (*original)
         LSInstallInstanceHook(managerClass, getter, ^IMP(IMP implementation) {
             CLLocation *(*original)(id, SEL) = (void *)implementation;
             return imp_implementationWithBlock(^CLLocation *(CLLocationManager *manager) {
-                if (!LSIsLibraryLocationManager(manager)) {
+                // Without permission iOS has no location for the app, and neither does this.
+                if (!LSIsLibraryLocationManager(manager) && LSHasAccess(manager)) {
                     CLLocation *sample = LSCreateSpoofedLocation();
                     if (sample) return sample;
                 }

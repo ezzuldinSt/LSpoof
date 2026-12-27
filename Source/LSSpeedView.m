@@ -337,7 +337,7 @@ static NSString *const kLSNotchSymbols[LSSpeedNotchCount] = {@"figure.walk", @"f
     if (!_dragging) return;
     _dragging = NO;
     double kmh = _live;
-    if (fabs(kmh - _kmh) < 0.001) { [self render]; return; } // Only touched.
+    if (fabs(kmh - _kmh) < 0.001) { [self render]; if (self.settled) self.settled(); return; } // Back where it was.
     [self use:kmh tapped:NO];
 }
 
@@ -396,10 +396,10 @@ static NSString *const kLSNotchSymbols[LSSpeedNotchCount] = {@"figure.walk", @"f
     _typing = NO;
     _live = _kmh;
     if (self.typingChanged) self.typingChanged();
-    if (!changed) { [self render]; return; }
+    if (!changed) { [self render]; if (self.settled) self.settled(); return; }
     if (kmh) { [self use:kmh.doubleValue tapped:NO]; return; }
     [self render];
-    if (self.previewed) self.previewed(_kmh);
+    if (self.settled) self.settled();
     [self showError:[NSString stringWithFormat:@"Not applied. Enter a speed from %@.", LSSpeedRangeText()]];
     LSHapticWarning();
     LSAnnounce(_error.text);

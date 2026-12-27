@@ -58,6 +58,7 @@ double LSSpeedAtPosition(double position, bool miles) {
     for (int notch = 0; notch < LSSpeedNotchCount; notch++) {
         if (fabs(position - LSSpeedPosition(kLSNotches[notch])) <= kLSNotchHold) return LSSpeedOfNotch(notch);
     }
+    if (position >= 0.999) return LSSpeedFromShown(LSSpeedShownMaximum(miles), miles); // 310 mph is not on a step of 50.
     double shown = LSSpeedShown(LSAlongScale(position, 1, 0), miles);
     double step = shown < 9.75 ? 0.5 : (shown < 19.5 ? 1 : (shown < 97.5 ? 5 : (shown < 195 ? 10 : 50)));
     shown = round(shown / step) * step;

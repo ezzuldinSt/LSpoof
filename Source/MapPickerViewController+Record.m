@@ -61,7 +61,7 @@ static NSString *LSRecordClock(NSTimeInterval seconds) {
     LSSetHidden(self.recordCard, idle, self.view.window != nil);
     // The card takes over from the chip while there is a recording.
     if (self.recordButton.hidden == idle) self.recordButton.hidden = !idle;
-    if (idle) return;
+    if (idle) { [self sheetContentChanged]; return; }
     [self.recordChip setTitle:recording ? @"Recording" : (recorder.interrupted ? @"Recording cut off" : @"Recording stopped")
                        symbol:recording ? @"record.circle" : @"stop.circle" color:recording ? LSErrorColor() : LSWarningColor() active:recording];
     NSString *time = LSRecordClock(recorder.duration);

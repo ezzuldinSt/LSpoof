@@ -5,6 +5,8 @@
 #import "MapPickerViewController.h"
 #import "LSHooking.h"
 #import "LSMiniPlayer.h"
+#import "LSOverlayRoot.h"
+#import "BookmarksManager.h"
 #import "PersistenceManager.h"
 #import "SessionController.h"
 #import "LSSteering.h"
@@ -21,6 +23,8 @@
 @end
 @implementation LSOpenerWindow
 - (BOOL)canBecomeKeyWindow { return NO; }
+// Asked by UIKit: the status bar stays the app's, white, black or hidden.
+- (BOOL)_canAffectStatusBarAppearance { return NO; }
 - (void)sendEvent:(UIEvent *)event {
     [super sendEvent:event];
     [LSMenuCatcher window:self handledEvent:event];
@@ -203,7 +207,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
 + (Class)layerClass { return CAShapeLayer.class; }
 @end
 
-@interface LSOpenerViewController : UIViewController
+@interface LSOpenerViewController : LSOverlayRootController
 @property (nonatomic, copy, nullable) void (^openPicker)(void);
 @property (nonatomic, readonly) UIView *opener;
 @property (nonatomic, readonly) LSMiniPlayer *player;
@@ -280,6 +284,7 @@ static NSString *LSOpenerStatus(BOOL spoken) {
 @property (nonatomic, strong) LSOpenerButton *button;
 @property (nonatomic, strong) UITapGestureRecognizer *tabTap;
 @property (nonatomic, strong, nullable) UIVisualEffectView *hint;
+@property (nonatomic, strong, nullable) UIView *hintGround;
 @property (nonatomic, strong, nullable) UILabel *hintLabel;
 @property (nonatomic, strong, nullable) UIVisualEffect *hintEffect;
 @property (nonatomic, strong, nullable) UIViewPropertyAnimator *snapAnimator;
@@ -1071,6 +1076,9 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     [UIView animateWithDuration:0.15 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{ [player vanish]; }
                      completion:^(__unused BOOL finished) { if (!player.isShowing) [player reset]; }];
     [UIView performWithoutAnimation:^{ [self applyChromeValues]; }];
+    [self updateShadowAnimated:YES];
+    [self updateHalo];
+    [self scheduleDim];
 }
 - (void)playerSwiped:(UIPanGestureRecognizer *)pan { if (pan.state == UIGestureRecognizerStateBegan) [self closePlayer]; }
 - (void)touchedElsewhere { if (self.player.isOpen) [self closePlayer]; }
@@ -1338,16 +1346,21 @@ static NSString *LSOpenerStatus(BOOL spoken) {
     self.hintLabel = label;
     self.hintOutline = outline;
     [self.view insertSubview:hint belowSubview:self.container];
+    UIView *ground = LSAddGlassGround(hint, 0.6);
+    CGFloat dense = ground.alpha;
+    self.hintGround = ground;
     [self layoutHint];
     if (!self.hint) return;
     hint.effect = nil;
     label.alpha = 0;
     CGFloat shift = self.right ? 12 : -12;
-    if (LSMapAnimationsEnabled()) hint.transform = CGAffineTransformMakeTranslation(shift, 0);
+    ground.alpha = 0;
+    if (LSMapAnimationsEnabled()) hint.transform = ground.transform = CGAffineTransformMakeTranslation(shift, 0);
     UIVisualEffect *effect = self.hintEffect;
     LSAnimate(^{
         hint.effect = effect;
-        hint.transform = CGAffineTransformIdentity;
+        ground.alpha = dense;
+        hint.transform = ground.transform = CGAffineTransformIdentity;
         label.alpha = 1;
     }, nil);
     [self.dimTimer invalidate];
@@ -1406,6 +1419,8 @@ static UIBezierPath *LSHintBubblePath(CGRect body, CGFloat r, BOOL tailOnRight, 
     CGFloat frameX = self.right ? edge - width : edge - tail;
     hint.bounds = CGRectMake(0, 0, width + tail, height);
     hint.center = CGPointMake(frameX + (width + tail) / 2, y + height / 2);
+    self.hintGround.bounds = hint.bounds;
+    self.hintGround.center = hint.center;
     CGRect body = CGRectMake(self.right ? 0 : tail, 0, width, height);
     CGFloat radius = MIN(LSRadiusM, height / 2);
     // The tail aims at the opener's centre, staying clear of the rounded corners.
@@ -1418,6 +1433,7 @@ static UIBezierPath *LSHintBubblePath(CGRect body, CGFloat r, BOOL tailOnRight, 
         ((CAShapeLayer *)hint.maskView.layer).path = shape.CGPath;
     } else {
         LSSetCornerRadius(hint, radius);
+        [self.hintGround setNeedsLayout];
     }
     // The mask (or the glass view's clip) hides the outer half of the stroke: 3 pt under
     // Increase Contrast shows 1.5 pt, like the tab's track. Liquid Glass has its own rim otherwise.
@@ -1440,13 +1456,16 @@ static UIBezierPath *LSHintBubblePath(CGRect body, CGFloat r, BOOL tailOnRight, 
     self.hint = nil;
     self.hintLabel = nil;
     self.hintOutline = nil;
+    UIView *ground = self.hintGround;
+    self.hintGround = nil;
     // Mirrors the entrance: it slips back toward the opener as it fades.
     CGAffineTransform away = LSMapAnimationsEnabled() ? CGAffineTransformMakeTranslation(self.right ? 12 : -12, 0) : CGAffineTransformIdentity;
     [UIView animateWithDuration:0.25 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
         hint.effect = nil;
-        hint.transform = away;
+        ground.alpha = 0;
+        hint.transform = ground.transform = away;
         label.alpha = 0;
-    } completion:^(__unused BOOL finished) { [hint removeFromSuperview]; }];
+    } completion:^(__unused BOOL finished) { [hint removeFromSuperview]; [ground removeFromSuperview]; }];
     outline.opacity = 0;
     [self scheduleDim];
 }
@@ -1606,7 +1625,10 @@ static UIBezierPath *LSHintBubblePath(CGRect body, CGFloat r, BOOL tailOnRight, 
 }
 - (void)applyLastLocation {
     if (!PersistenceManager.shared.hasStoredCoordinate) return;
-    if ([LSSessionController.shared applyStaticCoordinate:PersistenceManager.shared.spoofCoordinate]) LSHapticSuccess();
+    CLLocationCoordinate2D last = PersistenceManager.shared.spoofCoordinate;
+    // A saved place wanders as far as it was set to.
+    LSBookmark *saved = [BookmarksManager.shared bookmarkNearCoordinate:last];
+    if ([LSSessionController.shared applyStaticCoordinate:last radiusOverride:saved ? saved.radius : NAN]) LSHapticSuccess();
     else { LSHapticError(); LSOpenerAnnounce(@"Couldn't apply the last location"); }
 }
 - (void)turnOff {

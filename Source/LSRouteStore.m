@@ -118,6 +118,20 @@ static const NSInteger kLSRouteStoreVersion = 1;
     }
 }
 
+- (BOOL)replaceRouteWithID:(NSString *)identifier by:(LSRouteArchive *)route {
+    if (![identifier isKindOfClass:NSString.class] || ![route isKindOfClass:LSRouteArchive.class] || !route.isValid) return NO;
+    @synchronized(self) {
+        NSUInteger index = [self indexForIDLocked:identifier];
+        if (index == NSNotFound) return NO;
+        LSRouteArchive *previous = [_routes objectAtIndex:index], *next = [route copy];
+        next.identifier = identifier;
+        [_routes replaceObjectAtIndex:index withObject:next];
+        if ([self persistLocked]) return YES;
+        [_routes replaceObjectAtIndex:index withObject:previous];
+        return NO;
+    }
+}
+
 - (NSUInteger)importRoutes:(NSArray<LSRouteArchive *> *)routes replace:(BOOL)replace {
     if (![routes isKindOfClass:NSArray.class]) return 0;
     @synchronized(self) {

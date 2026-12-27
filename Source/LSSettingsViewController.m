@@ -81,7 +81,7 @@ static NSString *LSSettingsWanderComparison(double radius) {
     return @"About a small town center";
 }
 static NSString *LSSettingsWanderText(double radius) {
-    return [NSString stringWithFormat:@"%@ · %@ m across", LSSettingsWanderComparison(radius), LSSettingsDisplayNumber(radius * 2, 1)];
+    return LSJoinFacts(@[LSSettingsWanderComparison(radius), [LSSettingsDisplayNumber(radius * 2, 1) stringByAppendingString:@" m across"]]);
 }
 // The slider runs on a square-root scale so 1 to 50 m, where most choices are, gets most of its travel.
 static float LSSettingsSliderValue(double meters) { return (float)sqrt(MAX(0, MIN(1, (meters - 1) / 999.0))); }
@@ -437,6 +437,7 @@ static UILabel *LSSettingsDetail(NSString *text) {
 static UIStackView *LSSettingsErrorRow(void) {
     UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"exclamationmark.circle.fill"]];
     icon.tintColor = LSErrorColor();
+    LSCapSymbol(icon);
     icon.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleFootnote];
     [icon setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [icon setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
@@ -451,13 +452,17 @@ static UIStackView *LSSettingsErrorRow(void) {
     return row;
 }
 static void LSSettingsAddUnit(UITextField *field, NSString *unit) {
-    UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 34, 44)];
+    // In a plain view: a label by itself is only as wide as its text, and stood at the field's edge.
+    UIView *holder = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 34, 44)];
+    UILabel *label = [[UILabel alloc] initWithFrame:holder.bounds];
+    label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [holder addSubview:label];
     label.text = unit;
     label.font = LSFont(UIFontTextStyleBody, UIFontWeightRegular, 28);
     label.textColor = UIColor.secondaryLabelColor;
     label.textAlignment = NSTextAlignmentCenter;
     label.isAccessibilityElement = NO;
-    field.rightView = label;
+    field.rightView = holder;
     field.rightViewMode = UITextFieldViewModeAlways;
     // The unit takes the clear button's place; these values are short to delete.
     field.clearButtonMode = UITextFieldViewModeNever;
@@ -564,7 +569,7 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"Settings";
-    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    self.view.backgroundColor = UIColor.clearColor; // LSGlassSheet is behind it.
     self.steps = [NSMutableArray array];
     self.undoItem = [[UIBarButtonItem alloc] initWithTitle:@"Undo" style:UIBarButtonItemStylePlain target:self action:@selector(undo)];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(close)];
@@ -581,7 +586,7 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
     NSLayoutConstraint *fullWidth = [page.widthAnchor constraintEqualToAnchor:frame.widthAnchor constant:-40];
     fullWidth.priority = 999;
     [NSLayoutConstraint activateConstraints:@[
-        [self.scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
+        [self.scroll.topAnchor constraintEqualToAnchor:self.view.topAnchor], // On under the bar, which softens it.
         [self.scroll.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor],
         [self.scroll.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor],
         [page.topAnchor constraintEqualToAnchor:content.topAnchor constant:LSSpaceL],
@@ -620,7 +625,7 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
         [field addTarget:self action:@selector(fieldEdited:) forControlEvents:UIControlEventEditingChanged];
         LSInstallNumberToolbar(field, self, @selector(dismissKeyboard));
         NSLayoutConstraint *width = [field.widthAnchor constraintEqualToConstant:124];
-        width.priority = 999; // Gives way to the full width when the row stacks.
+        width.priority = 990; // Gives way to the full width when the row stacks; as strong as that, it could win.
         width.active = YES;
     }
     self.altitudeErrorRow = LSSettingsErrorRow();
@@ -641,11 +646,10 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
     self.openerSwitch.on = stored.showFloatingButton;
     self.backgroundSwitch.on = stored.continueInBackground;
     // In the order of LSUnitPreference.
-    self.unitsSegment = [[UISegmentedControl alloc] initWithItems:@[@"Automatic", @"km", @"Miles"]];
+    self.unitsSegment = [[LSSegments alloc] initWithItems:@[@"Automatic", @"Kilometers", @"Miles"]];
     self.unitsSegment.translatesAutoresizingMaskIntoConstraints = NO;
     self.unitsSegment.selectedSegmentIndex = stored.units;
     self.unitsSegment.accessibilityLabel = @"Units";
-    [self.unitsSegment setTitleTextAttributes:@{NSFontAttributeName: LSFont(UIFontTextStyleSubheadline, UIFontWeightSemibold, 20)} forState:UIControlStateNormal];
     [self.unitsSegment.heightAnchor constraintGreaterThanOrEqualToConstant:36].active = YES;
     [self.unitsSegment addTarget:self action:@selector(unitsChanged) forControlEvents:UIControlEventValueChanged];
     self.unitsDetail = LSSettingsDetail(@"");
@@ -774,7 +778,7 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
     self.clipboardRestoreRow = [self actionRow:@"Restore from clipboard" symbol:@"doc.on.clipboard" color:UIColor.systemOrangeColor
                                           hint:@"Reads a copied backup. You see what it holds before anything changes." action:@selector(restoreFromClipboard) separator:YES];
     return LSSettingsSection(@"Backup", LSSettingsCard(@[export, copy, file, self.clipboardRestoreRow]),
-                             @"Holds settings, saved places, recents and route preferences.");
+                             @"Holds settings, saved places and routes, recents and route preferences.");
 }
 
 #pragma mark Rows
@@ -878,12 +882,12 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
 // An untouched field keeps its stored precision rather than the rounded text it shows.
 - (BOOL)fieldChanged:(UITextField *)field {
     NSString *stored = [self storedTextForField:field];
-    NSNumber *now = LSParseDecimal(field.text, NSLocale.currentLocale), *was = LSParseDecimal(stored, NSLocale.currentLocale);
+    NSNumber *now = LSParseQuantity(field.text, NSLocale.currentLocale), *was = LSParseQuantity(stored, NSLocale.currentLocale);
     if (!now || !was) return ![field.text isEqualToString:stored];
     return fabs(now.doubleValue - was.doubleValue) > 1e-9;
 }
 - (nullable NSNumber *)liveValue:(UITextField *)field {
-    NSNumber *number = LSParseDecimal(field.text, NSLocale.currentLocale);
+    NSNumber *number = LSParseQuantity(field.text, NSLocale.currentLocale);
     if (!number) return nil;
     double value = number.doubleValue;
     if (field == self.altitudeField) return value >= -500 && value <= 10000 ? number : nil;
@@ -1082,6 +1086,11 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
 - (void)setRadiusRowVisible:(BOOL)visible {
     if (self.radiusRow.hidden == !visible) return;
     if (visible) [self syncSliderToField];
+    else if (self.radiusField.isFirstResponder) {
+        // A number half typed goes with its row.
+        self.radiusField.text = [self storedTextForField:self.radiusField];
+        [self.radiusField resignFirstResponder];
+    }
     [self updateWanderNote];
     LSAnimate(^{
         self.radiusRow.hidden = !visible;
@@ -1196,6 +1205,7 @@ static NSString *LSSettingsCount(NSUInteger count, NSString *one, NSString *many
 }
 
 - (void)offerRestore:(NSData *)data {
+    [self.view endEditing:YES]; // Left open, the field would store its old number over the restored one.
     NSString *error = nil;
     LSBackupSummary *summary = [LSBackup inspectData:data error:&error];
     if (!summary) {
@@ -1215,9 +1225,10 @@ static NSString *LSSettingsCount(NSUInteger count, NSString *one, NSString *many
     NSMutableArray<NSString *> *kept = [NSMutableArray array];
     if (places) [kept addObject:LSSettingsCount(places, @"saved place", @"saved places")];
     if (LSRouteStore.shared.count) [kept addObject:LSSettingsCount(LSRouteStore.shared.count, @"saved route", @"saved routes")];
-    NSMutableArray<NSString *> *replaced = [NSMutableArray arrayWithObject:LSSettingsCount(places, @"saved place", @"saved places")];
+    NSMutableArray<NSString *> *replaced = [NSMutableArray array];
+    if (places) [replaced addObject:LSSettingsCount(places, @"saved place", @"saved places")];
     if (routes) [replaced addObject:LSSettingsCount(routes, @"saved route", @"saved routes")];
-    [replaced addObject:LSSettingsCount(recents, @"recent location", @"recent locations")];
+    if (recents) [replaced addObject:LSSettingsCount(recents, @"recent location", @"recent locations")];
     // Names what each choice does to what is on this device now.
     NSString *mergeText = kept.count ? [NSString stringWithFormat:@"Merge keeps your %@ and adds the ones you don’t have yet.", [NSListFormatter localizedStringByJoiningStrings:kept]]
                              : @"Merge adds the backup’s places.";

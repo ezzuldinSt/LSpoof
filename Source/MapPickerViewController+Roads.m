@@ -162,7 +162,7 @@ static NSString *LSCounted(NSUInteger count, NSString *one, NSString *many) {
             BOOL today = [NSCalendar.currentCalendar isDateInToday:route.trafficDate];
             NSString *clock = [NSDateFormatter localizedStringFromDate:route.trafficDate dateStyle:today ? NSDateFormatterNoStyle : NSDateFormatterMediumStyle
                                                              timeStyle:NSDateFormatterShortStyle];
-            [lines addObject:[NSString stringWithFormat:@"With the traffic %@ %@: %ld min of driving.", today ? @"at" : @"of", clock, MAX(1L, lround(seconds / 60))]];
+            [lines addObject:[NSString stringWithFormat:@"With the traffic %@ %@: %@ of driving.", today ? @"at" : @"of", clock, LSTimeLeftText(seconds, NO)]];
         }
         NSString *problem = [roads trafficProblemForRoute:route];
         if (problem) [lines addObject:problem];
@@ -283,9 +283,7 @@ static NSString *LSCounted(NSUInteger count, NSString *one, NSString *many) {
         }
         // Both of these only have an effect at the Drive speed.
         if (on && speeds && ![self draftHasRoadSpeed]) {
-            self.draftSpeedKmh = LSPresetSpeedKmh(LSTransportModeDriving);
-            self.draftRecordedPace = NO;
-            [also addObject:@"The speed is Drive now."];
+            [also addObject:[self driveOnRoads]];
         }
         // From one limit to the next in no time, or dead stops at lights, no car can do.
         if (on && moves && !store.smoothMotion) {
@@ -338,7 +336,10 @@ static NSString *LSCounted(NSUInteger count, NSString *one, NSString *many) {
     if (draft && draft == info[LSRoadsReplacedKey]) updated = info[LSRoadsReplacementKey];
     else if (draft && update && [draft hasSamePathAs:asked]) updated = update(draft);
     if (updated) {
-        if (self.savedRouteSource == draft) self.savedRouteSource = updated;
+        if (self.savedRouteSource == draft) {
+            self.savedRouteSource = updated;
+            if (updated.road && updated.road != draft.road) [self savedRouteLearned:updated];
+        }
         self.fetchedRoute = updated;
         [self updateRouteUI];
         return;

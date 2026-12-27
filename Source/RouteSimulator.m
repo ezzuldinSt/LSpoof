@@ -483,7 +483,10 @@ static void LSSeekState(LSMotionPlan *plan, LSMotionParams params, LSMotionState
 
 - (void)setOptions:(LSPlaybackOptions *)options {
     if (!options.isValid) return;
+    // A wait under way is as long as it is set to now, counted from when it began.
+    double before = _state.dwelling && self.plan ? [self dwellAtCurrentStop] : 0;
     _options = [options copy];
+    if (_state.dwelling && self.plan) _state.dwellRemaining = MAX(0, _state.dwellRemaining + [self dwellAtCurrentStop] - before);
     self.remainingDirty = YES;
     // Lights just turned off let the car go.
     BOOL light = self.heldUpBy != LSMotionHaltSpeaker && self.heldUpBy != LSMotionHaltWindow;
@@ -893,7 +896,7 @@ static double LSRemainingFrom(const LSMotionRoute *route, LSMotionParams params,
         double duration = durationAt(middle);
         if (!isfinite(duration) || duration > seconds) low = middle; else high = middle;
     }
-    return round(sqrt(low * high) * 10.0) / 10.0;
+    return round(sqrt(low * high) * 1e4) / 1e4;
 }
 
 + (void)enumerateSamplesForRoute:(LSRoute *)route options:(LSPlaybackOptions *)options interval:(NSTimeInterval)interval

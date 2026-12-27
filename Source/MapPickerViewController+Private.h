@@ -1,3 +1,4 @@
+#import "LSFadingScroll.h"
 #import "MapPickerViewController.h"
 #import "SessionController.h"
 #import "BookmarksManager.h"
@@ -24,7 +25,7 @@ FOUNDATION_EXPORT NSString *LSPlaceText(id<MKAnnotation> place);
 FOUNDATION_EXPORT UIButton *LSPlainIconButton(NSString *symbol, NSString *label, UIColor *tint, UIColor * _Nullable fill);
 
 // The Saved list. In the panel over the map a drag down at its top moves the panel.
-@interface LSSheetTable : UITableView
+@interface LSSheetTable : LSFadingTableView
 @property (nonatomic) BOOL inPanel;
 @end
 @interface MapPickerViewController () <UITableViewDataSource, UITableViewDelegate, UIDocumentPickerDelegate>
@@ -227,7 +228,7 @@ FOUNDATION_EXPORT UIButton *LSPlainIconButton(NSString *symbol, NSString *label,
 
 // What Undo puts back besides the places, their legs and the path: not the speed, which may have been
 // changed since on the floating button, unless the edit itself changed it.
-typedef NS_ENUM(NSInteger, LSRouteEditScope) { LSRouteEditPlaces, LSRouteEditSpeed, LSRouteEditEverything };
+typedef NS_ENUM(NSInteger, LSRouteEditScope) { LSRouteEditPlaces, LSRouteEditSpeed, LSRouteEditWaits, LSRouteEditEverything };
 // Undo for every edit of the planner (MapPickerViewController+Undo.m).
 @interface MapPickerViewController (LSRouteUndo)
 // Call before changing the draft, with what is about to happen in the past tense: "moved From".
@@ -441,8 +442,12 @@ FOUNDATION_EXPORT NSURL * _Nullable LSWriteTrackFile(NSData *trackPoints, NSStri
 @end
 // Parts of the planner that Undo puts back (MapPickerViewController+Route.m).
 @interface MapPickerViewController (LSRouteParts)
+- (void)routeFollowsMode:(LSSessionMode)mode from:(LSSessionMode)previous;
+- (void)savedRouteLearned:(LSRoute *)route;
 - (void)setRouteFeedback:(nullable NSString *)text tone:(LSRouteTone)tone;
 - (void)adoptSettingsOfOptions:(LSPlaybackOptions *)options roads:(BOOL)roads;
+- (NSString *)driveOnRoads;
+- (void)openRouteEditor;
 - (void)applyLegSpeedsToDraft;
 - (void)applyWaitsToDraft;
 - (void)showDraftRoute:(LSRoute *)route;
@@ -509,18 +514,21 @@ typedef NS_ENUM(NSInteger, LSSheetHeight) { LSSheetLow, LSSheetHalf, LSSheetFull
 @property (nonatomic, strong, nullable) UIView *sheet;
 @property (nonatomic, strong) UIScrollView *sheetScroll;
 @property (nonatomic, strong) UIStackView *sheetStack;
-@property (nonatomic, strong) UIView *sheetSolid, *sheetGrabber;
+@property (nonatomic, strong) UIView *sheetGrabber;
 @property (nonatomic, strong) NSLayoutConstraint *sheetTop;
 @property (nonatomic, weak, nullable) UIPanGestureRecognizer *sheetFooterDrag;
 @property (nonatomic) LSSheetHeight sheetHeight;
 @property (nonatomic) LSSheetHeight sheetRest;      // Low or half, the last one: the map keeps clear of it.
 @property (nonatomic) LSSheetHeight sheetBeforeDrawing;
+@property (nonatomic) BOOL visitWaitsForDrawing; // A building's shape arrived while a line was being drawn.
 @property (nonatomic) BOOL sheetDragging;
 @property (nonatomic, strong) UIView *sheetBody;
 @property (nonatomic, strong, nullable) NSMutableDictionary<NSNumber *, NSArray<NSNumber *> *> *sheetHeights; // By tab: the height it was left at.
 @property (nonatomic, strong) UIStackView *placeInfo;   // The place's state, name and coordinates.
 @property (nonatomic, strong) UIScrollView *placeScroll;
-@property (nonatomic, strong) NSLayoutConstraint *savedBottom;
+@property (nonatomic, strong) UIView *sideBody;            // The side panel's inside: the planner or the Saved list.
+@property (nonatomic, strong) UIStackView *placeStack;
+@property (nonatomic, copy) NSArray<UIButton *> *routeStatusButtons; // Resume, Build and the other way to go.
 @property (nonatomic) CGFloat sheetDragFrom, sheetDragTop;
 @property (nonatomic) NSUInteger sheetMapRevision;
 @property (nonatomic) BOOL routeFitted;             // The map shows the whole route, until it is moved.

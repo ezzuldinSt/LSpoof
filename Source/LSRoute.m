@@ -6,6 +6,25 @@ static const double kLSEarthRadius = 6371008.8;
 // A timed track that stays within this many meters is standing still.
 static const double kLSStationaryMeters = 2.0;
 static const NSTimeInterval kLSPauseSeconds = 15.0;
+
+MKPolyline *LSPolyline(const CLLocationCoordinate2D *coordinates, NSUInteger count) {
+    BOOL across = NO;
+    for (NSUInteger index = 1; index < count && !across; index++) across = fabs(coordinates[index].longitude - coordinates[index - 1].longitude) > 180;
+    if (!across) return [MKPolyline polylineWithCoordinates:(CLLocationCoordinate2D *)coordinates count:count];
+    NSMutableData *data = [NSMutableData dataWithLength:count * sizeof(MKMapPoint)];
+    MKMapPoint *points = data.mutableBytes;
+    double world = MKMapSizeWorld.width, shift = 0;
+    for (NSUInteger index = 0; index < count; index++) {
+        points[index] = MKMapPointForCoordinate(coordinates[index]);
+        if (index > 0) {
+            double step = coordinates[index].longitude - coordinates[index - 1].longitude;
+            if (step > 180) shift -= world;
+            else if (step < -180) shift += world;
+        }
+        points[index].x += shift;
+    }
+    return [MKPolyline polylineWithPoints:points count:count];
+}
 static const NSUInteger kLSMaximumPoints = 50000;
 const MKDirectionsTransportType LSTransportTypeDirect = 1UL << 16;
 // How far from its street a place may be for a path to carry on to it.
@@ -192,7 +211,8 @@ static NSString *LSNameFromPlaces(NSArray<LSRouteWaypoint *> *waypoints) {
     if (!self || !raw || count < 2) return nil;
     // Thinning keeps every stride-th point plus the last one and each stop marker; leave room
     // for those, or a long path kept a few points over the limit and could not be read back.
-    NSUInteger budget = kLSMaximumPoints - 1 - MIN(markers.count + marks.count, kLSMaximumPoints / 2);
+    NSUInteger spare = rawTimes ? 2000 : 0; // For the points where a recording stood still.
+    NSUInteger budget = kLSMaximumPoints - 1 - MIN(markers.count + marks.count, kLSMaximumPoints / 2) - spare;
     NSUInteger stride = count > kLSMaximumPoints ? (count + budget - 1) / budget : 1;
     BOOL timed = rawTimes != NULL;
     _coordinateData = [NSMutableData data];
@@ -215,16 +235,24 @@ static NSString *LSNameFromPlaces(NSArray<LSRouteWaypoint *> *waypoints) {
             double step = LSHaversine(last, coordinate);
             double minimum = timed ? kLSStationaryMeters : 0.05;
             BOOL decimated = stride > 1 && index % stride != 0 && !isMarker && !isLast;
+            // A stay is the same point twice: without its first one the second is no stay.
+            if (decimated && timed && spare > 0 && step >= minimum && LSCoordinateUsable(raw[index + 1]) && LSHaversine(coordinate, raw[index + 1]) < kLSStationaryMeters) {
+                decimated = NO;
+                spare--;
+            }
             if (step < minimum || decimated || !isfinite(step)) {
                 if (timed && step < minimum) stillUntil = time;
                 [keptForRaw addObject:@(keptCount - 1)];
                 continue;
             }
-            if (timed && isfinite(stillUntil)) {
-                double pause = stillUntil - lastTime;
+            if (timed) {
+                double departed = isfinite(stillUntil) ? stillUntil : lastTime, gap = time - departed;
+                // A recorder that pauses by itself goes on some meters further.
+                if (gap >= kLSPauseSeconds && step / gap < 0.3) departed += gap - step / 1.4;
+                double pause = departed - lastTime;
                 double *pauseValues = pauses.mutableBytes;
                 if (pause >= kLSPauseSeconds) {
-                    if (keptCount == 1) ((double *)times.mutableBytes)[0] = stillUntil;
+                    if (keptCount == 1) ((double *)times.mutableBytes)[0] = departed;
                     else pauseValues[keptCount - 1] = pause;
                 }
             }
@@ -291,7 +319,7 @@ static NSString *LSNameFromPlaces(NSArray<LSRouteWaypoint *> *waypoints) {
     _legs = @[];
     _name = @"Route";
     _transportType = MKDirectionsTransportTypeAny;
-    _polyline = [MKPolyline polylineWithCoordinates:(CLLocationCoordinate2D *)_coordinateData.bytes count:(NSUInteger)keptCount];
+    _polyline = LSPolyline(_coordinateData.bytes, (NSUInteger)keptCount);
     return self;
 }
 
@@ -416,7 +444,7 @@ static NSString *LSNameFromPlaces(NSArray<LSRouteWaypoint *> *waypoints) {
         double departure = times[index - 1] + (pauses ? pauses[index - 1] : 0.0);
         double elapsed = times[index] - departure;
         double speed = elapsed > 0.05 ? (cumulative[index] - cumulative[index - 1]) / elapsed : NAN;
-        if (isfinite(speed)) speed = fmax(0.2, fmin(140.0, speed));
+        if (isfinite(speed)) speed = fmax(0.2, fmin(340.0, speed)); // As fast as the recorder takes: a flight too.
         speeds[index] = speed;
         if (isfinite(speed)) { sum += speed; known++; }
     }
@@ -440,7 +468,12 @@ static NSString *LSNameFromPlaces(NSArray<LSRouteWaypoint *> *waypoints) {
     double progress = length > 0 ? (distance - cumulative[low - 1]) / length : 0.0;
     LSRouteCoordinate start = {a.latitude, a.longitude}, end = {b.latitude, b.longitude};
     LSRouteCoordinate point = LSRouteInterpolate(start, end, progress);
-    if (heading) *heading = LSRouteBearing(start, end);
+    if (heading && length > 10000.0) {
+        // Along a line this long the bearing to its end is not the way it goes: Paris to New York sets
+        // off to the west on the map, and the shortest way to the northwest.
+        double near = 50.0 / length;
+        *heading = LSRouteBearing(LSRouteInterpolate(start, end, fmax(0.0, progress - near)), LSRouteInterpolate(start, end, fmin(1.0, progress + near)));
+    } else if (heading) *heading = LSRouteBearing(start, end);
     return CLLocationCoordinate2DMake(point.latitude, point.longitude);
 }
 

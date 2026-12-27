@@ -104,15 +104,18 @@ static const NSUInteger kLSMostEdits = 30;
     self.selectionRevision++; // A chooser or an import that is still out was meant for the other plan.
     LSRoute *now = self.fetchedRoute;
     BOOL samePath = edit.route && now && !self.directions && !self.routeLineStale && [now hasSamePathAs:edit.route];
-    BOOL live = samePath && [self isPlayingDraft];
+    // The applied route, playing or not: the session keeps it too, to resume or replay it.
+    BOOL live = samePath && !self.routeDraftChanged && now == LSSessionController.shared.retainedRoute;
     if (!samePath) [self invalidateRouteDraft];
     [self putBackPlacesOfEdit:edit];
-    if (edit.scope != LSRouteEditPlaces) {
+    BOOL speeds = edit.scope == LSRouteEditSpeed || edit.scope == LSRouteEditEverything;
+    if (edit.scope == LSRouteEditWaits) PersistenceManager.shared.stopDwell = edit.options.stopDwell;
+    if (speeds) {
         if (edit.scope == LSRouteEditEverything) [self adoptSettingsOfOptions:edit.options roads:YES];
         self.draftSpeedKmh = edit.speedKmh;
         self.draftLimitFactor = fabs(edit.limitFactor - PersistenceManager.shared.roadLimitFactor) > 0.001 ? edit.limitFactor : 0;
     }
-    if (edit.scope != LSRouteEditPlaces || !samePath) {
+    if (speeds || !samePath) {
         self.draftRecordedPace = edit.recordedPace && edit.route.hasTiming;
         self.draftPaceMultiplier = edit.paceMultiplier;
     }

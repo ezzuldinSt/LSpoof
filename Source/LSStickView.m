@@ -169,6 +169,7 @@ static NSUserDefaults *LSStickDefaults(void) {
 @interface LSStickViewController () <UIGestureRecognizerDelegate>
 @property (nonatomic, strong) UIView *panel;
 @property (nonatomic, strong) UIVisualEffectView *glass;
+@property (nonatomic, strong) UIView *ground;
 @property (nonatomic, strong) UIStackView *content;
 // What is left of the panel while a game controller moves the location: the speed.
 @property (nonatomic, strong) UIButton *smallButton;
@@ -240,6 +241,9 @@ static UIButton *LSStickButton(Class type, NSString *symbol, NSString *label) {
     UIStackView *bottom = [[UIStackView alloc] initWithArrangedSubviews:@[self.status, self.keepButton]];
     bottom.alignment = UIStackViewAlignmentCenter;
     bottom.spacing = 4;
+    // The words begin under the speed's symbol.
+    bottom.layoutMarginsRelativeArrangement = YES;
+    bottom.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, 6, 0, 0);
 
     UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:@[top, self.pad, bottom]];
     content.axis = UILayoutConstraintAxisVertical;
@@ -255,6 +259,7 @@ static UIButton *LSStickButton(Class type, NSString *symbol, NSString *label) {
     LSStickPanel *panel = [[LSStickPanel alloc] init];
     panel.touched = ^{ [weakSelf shrinkLater]; };
     [panel addSubview:glass];
+    self.ground = LSAddGlassGround(glass, 0.5);
     // Moved by its frame, so a layout pass never puts it back.
     panel.translatesAutoresizingMaskIntoConstraints = YES;
     [NSLayoutConstraint activateConstraints:@[
@@ -320,6 +325,7 @@ static UIButton *LSStickButton(Class type, NSString *symbol, NSString *label) {
         return result;
     };
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    LSCapSymbol(button);
     button.configuration = config;
     button.translatesAutoresizingMaskIntoConstraints = NO;
     button.alpha = 0;
@@ -360,6 +366,7 @@ static UIButton *LSStickButton(Class type, NSString *symbol, NSString *label) {
         self.content.alpha = small ? 0 : 1;
         self.smallButton.alpha = small ? 1 : 0;
         LSSetCornerRadius(self.glass, small ? 22 : LSRadiusM);
+        [self.ground setNeedsLayout];
         [self.view setNeedsLayout];
         [self.view layoutIfNeeded];
     };
@@ -480,8 +487,8 @@ static NSString *LSStickSymbol(double kmh) {
 
 - (NSArray<UIAccessibilityCustomAction *> *)padActions {
     NSMutableArray<UIAccessibilityCustomAction *> *actions = [NSMutableArray array];
-    NSArray<NSArray *> *ways = @[@[@"Stop", @0, @0], @[@"Go north", @0, @1], @[@"Go north-east", @(M_SQRT1_2), @(M_SQRT1_2)], @[@"Go east", @1, @0], @[@"Go south-east", @(M_SQRT1_2), @(-M_SQRT1_2)],
-                                 @[@"Go south", @0, @-1], @[@"Go south-west", @(-M_SQRT1_2), @(-M_SQRT1_2)], @[@"Go west", @-1, @0], @[@"Go north-west", @(-M_SQRT1_2), @(M_SQRT1_2)]];
+    NSArray<NSArray *> *ways = @[@[@"Stop", @0, @0], @[@"Go north", @0, @1], @[@"Go northeast", @(M_SQRT1_2), @(M_SQRT1_2)], @[@"Go east", @1, @0], @[@"Go southeast", @(M_SQRT1_2), @(-M_SQRT1_2)],
+                                 @[@"Go south", @0, @-1], @[@"Go southwest", @(-M_SQRT1_2), @(-M_SQRT1_2)], @[@"Go west", @-1, @0], @[@"Go northwest", @(-M_SQRT1_2), @(M_SQRT1_2)]];
     for (NSArray *way in ways) {
         [actions addObject:[[UIAccessibilityCustomAction alloc] initWithName:way[0] actionHandler:^BOOL(__unused UIAccessibilityCustomAction *action) {
             if (!LSSteering.shared.isReady) return NO;

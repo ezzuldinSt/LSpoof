@@ -191,7 +191,8 @@ The header always shows what the app sees right now: **Off**, **Holding location
 
 <br>
 
-- **The map fills the picker** on every tab, with the header and the panel floating over it on glass (Liquid Glass on iOS 26, a blur before that). At full height the panel is solid, so it's easy to read. The map keeps what you were looking at clear of the panel.
+- **The map fills the picker** on every tab, with the header and the panel floating over it. The map keeps what you were looking at clear of the panel.
+- **Everything stands on glass:** the header and the panel, and Search, Coordinates, Schedule and Settings over them (Liquid Glass on iOS 26, a blur before that). The higher the panel, the denser its glass, so it's easy to read.
 - **The header shows what is applied now**, separately from the spot you're looking at. Touch and hold it to copy the coordinates being held. A playing route adds the time left and a thin progress bar there; on the Route tab the panel has them.
 - **Search suggests places as you type**, with the matching text in bold and the distance and direction: from the applied location while the map shows it, as on the Saved tab, otherwise from the centre of the map. The list says which. Before you type, it offers categories: Coffee, Restaurants, Hotels, Parks and more.
   - **My real location** finds where the phone really is, using the access the app already has, and **Applied location** is the spot the app sees now. Both work for a location, From, To and stops, and say why when there is nothing to use.
@@ -201,7 +202,7 @@ The header always shows what the app sees right now: **Off**, **Holding location
 - **Apply location** (or **Replace location** while something is applied) stops any route that is moving or paused and holds the new spot.
 - **Remember last selection** in Settings keeps the last spot ready to preview and apply again. Turning that setting off forgets it.
 - **Offline**, coordinates and saved places still work. Map errors offer **Retry**, and search errors explain how to try again or enter coordinates instead.
-- Search and directions requests are cancelled when you change what you typed, switch tabs, close the picker or leave the app, so an old answer can never replace a newer one.
+- Search and directions requests are canceled when you change what you typed, switch tabs, close the picker or leave the app, so an old answer can never replace a newer one.
 
 </details>
 
@@ -281,6 +282,7 @@ Turning on the limits or the lights also turns on **Smooth** motion, so the loca
 - **The planner folds into one line.** **Edit route** opens it again at full height and **Done** folds it. Until then, taps on the map and its pins change nothing, so a stray tap can't replace the route.
 - **On the map,** a new route draws itself in, the part already travelled turns grey, and passed stops become checkmarks. The applied position has its own marker.
 - **Live changes:** **Slower** and **Faster** change the speed without restarting. On a leg with its own speed they step that leg's speed, and the card says **on this leg**. Changes to motion, waits or speed apply to the route that is playing.
+- **The map follows the route.** Move it yourself, and it stays where you put it for ten seconds before it follows again.
 - **The numbers agree:** the time left, **Finish in** and exported files all time each leg at its own speed, the same way playback does. The countdown keeps going while the route waits at a stop.
 - **Pause / Resume**, **Hold here** (further up in the panel) and **Turn off** each do something different, and route controls stay available from the Location and Saved tabs through a labelled menu.
 - **Arriving** holds the destination and keeps it, even with the picker closed. **Replay route** starts the same path again from From.
@@ -444,7 +446,7 @@ A link has one travel mode for the whole trip, so it uses the first leg's. When 
   - the speed, motion and waits.
 
   The button fills in once the route is saved. Tapping it again offers to save another copy. You can keep up to 50 routes, and existing routes are never pushed out.
-- **On the Saved tab,** saved routes have their own section between saved places and recents, newest first. Each row shows the distance, the number of stops, what it follows, when it was saved, and From → To.
+- **On the Saved tab,** saved routes have their own section between saved places and recents, newest first. Each row shows the distance, the number of stops, what it follows, when it was saved, and From → To unless its name says that already.
 - **Tap a route** to open it in the Route planner as a draft. It doesn't start until you tap **Start route**. Opening it also sets the planner's speed, motion and waits to the saved ones.
 - **Swipe right** to **Start** it (it asks first if it would replace what's applied). **Swipe left** to rename or delete it.
 - **Touch and hold** for a map preview of the whole route and a menu: Start route, Open in Route planner (Preview), Rename, Share and Delete. Deleting offers **Undo**.
@@ -463,6 +465,8 @@ A link has one travel mode for the whole trip, so it uses the first leg's. When 
 3. **Optionally** turn it off at a set time, or repeat it every day, then tap **Schedule**.
 
 The summary at the top says when it starts and ends. While something is scheduled, the clock shows a dot: tap it to see the summary, **Change** the schedule, or **Cancel schedule** (with **Undo**, unless a scheduled route has already started).
+
+A schedule that repeats keeps its time of day when you travel or the clocks change. To repeat, it has to turn off within 24 hours of its start.
 
 > [!NOTE]
 > iOS only lets LSpoof act on time while the app is open or running in the background. If the app is closed at the start time, a scheduled location is applied the next time you open it, and a scheduled route is skipped if it's more than 15 minutes late. The picker tells you when a start was late or missed.
@@ -490,7 +494,7 @@ Tap the **gear** in the picker's header. Every change applies right away, in the
 <br>
 
 - **Export backup file** or **Copy backup** saves your saved places, saved routes, recent locations and settings as JSON. **Restore from file** and **Restore from clipboard** bring them back.
-- Before restoring, LSpoof shows what the backup contains and asks whether to **merge** it with what you have or **replace** it.
+- Before restoring, LSpoof shows what the backup contains and asks whether to **merge** it with what you have or **replace** it. Merging keeps the newest recent locations of both.
 - Saved routes are an extra `routes` list in the same version 1 backup format. Older LSpoof versions ignore them and still restore everything else, and a backup made before saved routes leaves your saved routes alone, even with Replace.
 - Routes with recorded tracks make backups larger, up to about 1.6 MB for a 50,000-point track. Files up to 128 MB are accepted, which covers 50 of the largest.
 
@@ -545,12 +549,12 @@ LSpoof is always in one of four states:
 | `CLLocationManager.setDelegate:` | Delegates from the app (not from system frameworks) that implement `locationManager:didUpdateLocations:` or the legacy `locationManager:didUpdateToLocation:fromLocation:` receive simulated locations. Both legacy arguments use simulated history. |
 | `locationManager:didFailWithError:` | On the same delegates, only `kCLErrorLocationUnknown` (no real fix yet, for example indoors) is held back. A simulated location is delivered instead if none arrived in the last 10 seconds or since the last `requestLocation`. `kCLErrorDenied` and every other error always reach the app. |
 | `startUpdatingLocation` / `stopUpdatingLocation`<br>`startMonitoringSignificantLocationChanges` / `stopMonitoringSignificantLocationChanges` | Register the managers the app is running, so they get simulated locations even while the phone lies still: every second while moving, and whenever a new spot is applied. Standard updates honour the app's `distanceFilter`, and significant-change monitoring delivers only after about 500 m, as iOS does. Only managers created on the main thread are covered. In the background, only standard updates the app allowed there, and significant changes with Always access. |
-| `CLLocationManager.requestLocation` | A one-shot request on a main-thread manager gets one simulated location right away instead of waiting for a real fix, and no real fix or failure follows it. Requests from other threads go to iOS, and their result is replaced as above. `stopUpdatingLocation` cancels a pending answer. |
-| `CLLocationManager.location` | The synchronous getter returns the simulated location. |
+| `CLLocationManager.requestLocation` | A one-shot request on a main-thread manager gets one simulated location right away instead of waiting for a real fix, and no real fix or failure follows it. An app that keeps asking is answered once a second. Requests from other threads go to iOS, and their result is replaced as above. `stopUpdatingLocation` cancels a pending answer. |
+| `CLLocationManager.location` | The synchronous getter returns the simulated location, for an app that has location access. |
 | `MKUserLocation.location` | MapKit's user location returns the simulated location. |
 
 - **Speed and course:** simulated locations carry valid speed and course accuracies. While moving, along a route or by hand, they report the speed and direction of travel. While holding, the speed is 0 and the course is the one set in Settings. While paused, the speed is 0 and the course is marked invalid, as on a phone standing still.
-- **When LSpoof is off,** every hook passes the original values and calls straight through.
+- **When LSpoof is off,** every hook passes the original values and calls straight through. Turning it off starts the app's location updates again, so the real location arrives at once and not only when the phone moves.
 - **In a tunnel** (with **No signal in tunnels** on), updates are held back until the exit. The getters return the last location from before it, with its original time, and a new `requestLocation` or `startUpdatingLocation` is answered with it once.
 - **Permissions stay real.** Authorization status and Location Services availability always come from iOS: an app without location access gets iOS's own answer to every request.
 - **Touches:** the floating button works by wrapping `UIApplication.sendEvent:`, keeping the original implementation. It handles custom `UIApplication` subclasses, and the picker opens in the window you were using.

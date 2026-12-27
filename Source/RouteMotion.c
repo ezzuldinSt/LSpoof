@@ -4,9 +4,9 @@
 #include <stdint.h>
 
 static const double kLSPi = 3.14159265358979323846;
-// Fast enough for 500 km/h, and slow enough that "moving" never rounds to standing still.
+// Fast enough for a recorded flight, and slow enough that "moving" never rounds to standing still.
 static const double kLSMinimumSpeed = 0.1;
-static const double kLSMaximumSpeed = 140.0;
+static const double kLSMaximumSpeed = 340.0;
 // The last few centimeters before a stop are not crept through at walking pace.
 static const double kLSArrivalDistance = 0.25;
 static const double kLSArrivalSpeed = 0.75;
@@ -389,21 +389,20 @@ double LSMotionStep(const LSMotionRoute *route, const LSMotionParams *params, LS
         }
         bool arrivedAtStop = false;
         double dwell = 0.0;
-        if (state->nextStop < route->stopCount) {
+        while (state->nextStop < route->stopCount) {
             double stopAt = route->stopDistance[state->nextStop];
             dwell = LSMotionDwellForStop(route, params, state->nextStop);
             if (next >= stopAt - 1e-9) {
-                if (dwell > 0.0) {
-                    if (!params->smooth && state->speed > 0.0) step = fmax(0.0, (stopAt - state->covered) / state->speed);
-                    next = stopAt;
-                    arrivedAtStop = true;
-                } else {
-                    state->nextStop++;
-                }
+                // One without a wait is passed, and the next can be within the same step.
+                if (!(dwell > 0.0)) { state->nextStop++; continue; }
+                if (!params->smooth && state->speed > 0.0) step = fmax(0.0, (stopAt - state->covered) / state->speed);
+                next = stopAt;
+                arrivedAtStop = true;
             } else if (params->smooth && dwell > 0.0 && stopAt - next < kLSArrivalDistance && state->speed < kLSArrivalSpeed) {
                 next = stopAt;
                 arrivedAtStop = true;
             }
+            break;
         }
         // A red light, a stop sign or a gate before that stop holds the car up first.
         bool heldUp = false;

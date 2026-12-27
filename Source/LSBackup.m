@@ -189,7 +189,14 @@ static id LSNumber(NSDictionary *dictionary, NSString *key) {
     NSArray *recents = [self recentsFrom:backup];
     if (recents.count || replace) {
         NSMutableArray *merged = [recents mutableCopy];
-        if (!replace) [merged addObjectsFromArray:store.recentLocations];
+        if (!replace) {
+            // The store keeps the first few: the newest of both, and not the backup's.
+            [merged addObjectsFromArray:store.recentLocations];
+            [merged sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+                NSString *first = [a[@"LSRecentDate"] isKindOfClass:NSString.class] ? a[@"LSRecentDate"] : @"", *second = [b[@"LSRecentDate"] isKindOfClass:NSString.class] ? b[@"LSRecentDate"] : @"";
+                return [second compare:first];
+            }];
+        }
         NSUInteger before = replace ? 0 : store.recentLocations.count;
         [store replaceRecentLocations:merged];
         summary.recentCount = store.recentLocations.count > before ? store.recentLocations.count - before : 0;

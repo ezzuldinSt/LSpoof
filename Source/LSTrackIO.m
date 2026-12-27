@@ -73,10 +73,8 @@ static NSString *LSXMLEscape(NSString *text) {
 
 static NSString *LSTimeString(double unixSeconds) {
     char buffer[40];
-    double whole = floor(unixSeconds);
-    int milliseconds = (int)llround((unixSeconds - whole) * 1000.0);
-    if (milliseconds >= 1000) { whole += 1.0; milliseconds = 0; }
-    LSFormatISO8601(whole, milliseconds, buffer, sizeof buffer);
+    // With milliseconds where there are any.
+    LSFormatISO8601(unixSeconds, 0, buffer, sizeof buffer);
     return [NSString stringWithUTF8String:buffer] ?: @"";
 }
 
