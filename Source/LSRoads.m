@@ -129,6 +129,7 @@ typedef void (^LSRoadsAnswer)(id _Nullable json, NSInteger status);
 @property (nonatomic) NSTimeInterval nextRequest;                       // System uptime.
 @property (nonatomic, strong, nullable) LSRoute *trafficRoute;
 @property (nonatomic) NSUInteger trafficRevision;
+@property (nonatomic) BOOL trafficAsked;
 @property (nonatomic, strong, nullable) MKDirections *trafficRequest;
 @property (nonatomic, strong, nullable) LSRoute *trafficProblemRoute;
 @property (nonatomic, copy, nullable) NSString *trafficProblem;
@@ -505,6 +506,7 @@ typedef void (^LSRoadsAnswer)(id _Nullable json, NSInteger status);
 }
 
 - (void)askTraffic:(NSUInteger)index times:(NSMutableArray<NSNumber *> *)times found:(BOOL)found revision:(NSUInteger)revision {
+    if (index == 0) self.trafficAsked = NO;
     if (revision != self.trafficRevision) return;
     LSRoute *route = self.trafficRoute;
     // Legs already driven keep the traffic they were driven in.
@@ -515,6 +517,8 @@ typedef void (^LSRoadsAnswer)(id _Nullable json, NSInteger status);
         self.trafficRoute = nil;
         self.trafficRequest = nil;
         if (!found) {
+            // With the last driven leg behind there was nothing to ask, which is no problem.
+            if (!self.trafficAsked) { [self postUserInfo:nil]; return; }
             self.trafficProblemRoute = route;
             self.trafficProblem = @"Apple Maps gave no time with traffic for this route.";
             [self postUserInfo:nil];
@@ -538,6 +542,7 @@ typedef void (^LSRoadsAnswer)(id _Nullable json, NSInteger status);
     request.transportType = MKDirectionsTransportTypeAutomobile;
     MKDirections *directions = [[MKDirections alloc] initWithRequest:request];
     self.trafficRequest = directions;
+    self.trafficAsked = YES;
     [directions calculateETAWithCompletionHandler:^(MKETAResponse *response, __unused NSError *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
             NSTimeInterval seconds = response.expectedTravelTime;

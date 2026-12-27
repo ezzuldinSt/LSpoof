@@ -232,6 +232,8 @@ static const NSUInteger kLSMaximumDrawnPoints = 500;
     LSAnnounce(@"Drawing canceled. The line is as it was.");
     // Starting to draw stopped a lookup that was still running.
     if (!self.fetchedRoute) [self fetchRoute];
+    else if (self.visitWaitsForDrawing) [self rebuildAfterVisitChange];
+    self.visitWaitsForDrawing = NO;
 }
 
 - (BOOL)keepDrawing {
@@ -246,5 +248,7 @@ static const NSUInteger kLSMaximumDrawnPoints = 500;
     if (!self.isDrawingPath) return;
     // Starting to draw stopped a lookup that was still running.
     if ([self keepDrawing] || !self.fetchedRoute) [self rebuildAfterDrawing];
+    else if (self.visitWaitsForDrawing) [self rebuildAfterVisitChange];
+    self.visitWaitsForDrawing = NO;
 }
 @end

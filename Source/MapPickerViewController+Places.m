@@ -11,7 +11,7 @@ static NSString *LSTurnName(BOOL clockwise) { return clockwise ? @"Clockwise" : 
     for (UIButton *button in @[self.fromVisitButton, self.toVisitButton]) {
         BOOL from = button == self.fromVisitButton;
         button.showsMenuAsPrimaryAction = YES;
-        button.accessibilityHint = @"Make it a parking garage or a drive-thru.";
+        button.accessibilityHint = from ? @"Make it a parking garage." : @"Make it a parking garage or a drive-thru.";
         UIDeferredMenuElement *items = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
             typeof(self) self = weakSelf;
             MKPointAnnotation *place = from ? self.startPin : self.endPin;
@@ -196,7 +196,9 @@ static NSString *LSTurnName(BOOL clockwise) { return clockwise ? @"Clockwise" : 
         // A route that started meanwhile keeps the path it has, and the menu goes on saying so.
         if ([self isPlayingDraft]) return;
         [self storeVisit:[now visitWithShapeOf:found] ofPlace:place];
-        if (found.outline || found.lane) [self rebuildAfterVisitChange];
+        if (!found.outline && !found.lane) return;
+        if (self.isDrawingPath) self.visitWaitsForDrawing = YES; // Rebuilding would end it.
+        else [self rebuildAfterVisitChange];
     }];
 }
 @end

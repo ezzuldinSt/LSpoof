@@ -228,7 +228,7 @@ FOUNDATION_EXPORT UIButton *LSPlainIconButton(NSString *symbol, NSString *label,
 
 // What Undo puts back besides the places, their legs and the path: not the speed, which may have been
 // changed since on the floating button, unless the edit itself changed it.
-typedef NS_ENUM(NSInteger, LSRouteEditScope) { LSRouteEditPlaces, LSRouteEditSpeed, LSRouteEditEverything };
+typedef NS_ENUM(NSInteger, LSRouteEditScope) { LSRouteEditPlaces, LSRouteEditSpeed, LSRouteEditWaits, LSRouteEditEverything };
 // Undo for every edit of the planner (MapPickerViewController+Undo.m).
 @interface MapPickerViewController (LSRouteUndo)
 // Call before changing the draft, with what is about to happen in the past tense: "moved From".
@@ -442,8 +442,11 @@ FOUNDATION_EXPORT NSURL * _Nullable LSWriteTrackFile(NSData *trackPoints, NSStri
 @end
 // Parts of the planner that Undo puts back (MapPickerViewController+Route.m).
 @interface MapPickerViewController (LSRouteParts)
+- (void)routeFollowsMode:(LSSessionMode)mode from:(LSSessionMode)previous;
+- (void)savedRouteLearned:(LSRoute *)route;
 - (void)setRouteFeedback:(nullable NSString *)text tone:(LSRouteTone)tone;
 - (void)adoptSettingsOfOptions:(LSPlaybackOptions *)options roads:(BOOL)roads;
+- (NSString *)driveOnRoads;
 - (void)openRouteEditor;
 - (void)applyLegSpeedsToDraft;
 - (void)applyWaitsToDraft;
@@ -517,6 +520,7 @@ typedef NS_ENUM(NSInteger, LSSheetHeight) { LSSheetLow, LSSheetHalf, LSSheetFull
 @property (nonatomic) LSSheetHeight sheetHeight;
 @property (nonatomic) LSSheetHeight sheetRest;      // Low or half, the last one: the map keeps clear of it.
 @property (nonatomic) LSSheetHeight sheetBeforeDrawing;
+@property (nonatomic) BOOL visitWaitsForDrawing; // A building's shape arrived while a line was being drawn.
 @property (nonatomic) BOOL sheetDragging;
 @property (nonatomic, strong) UIView *sheetBody;
 @property (nonatomic, strong, nullable) NSMutableDictionary<NSNumber *, NSArray<NSNumber *> *> *sheetHeights; // By tab: the height it was left at.

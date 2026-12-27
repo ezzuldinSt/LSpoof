@@ -1908,6 +1908,7 @@ static const NSTimeInterval kLSMapHeld = 10;
         LSSessionMode previous = self.previousMode;
         self.previousMode = mode;
         if (!snapshot.steered) [self followSelectionFrom:previous to:mode];
+        if (!snapshot.steered) [self routeFollowsMode:mode from:previous];
     }
     [self updatePlaceStatus];
     [self updatePlayback];

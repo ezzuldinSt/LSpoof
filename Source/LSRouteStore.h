@@ -25,6 +25,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)insertRoute:(LSRouteArchive *)route atIndex:(NSUInteger)index;
 - (BOOL)removeRouteWithID:(NSString *)identifier;
 - (BOOL)renameRouteWithID:(NSString *)identifier name:(NSString *)name;
+- (BOOL)replaceRouteWithID:(NSString *)identifier by:(LSRouteArchive *)route;
 // Restore: merge skips routes already saved (same identifier); replace swaps the list.
 // Returns how many routes were added, never more than the capacity allows.
 - (NSUInteger)importRoutes:(NSArray<LSRouteArchive *> *)routes replace:(BOOL)replace;
