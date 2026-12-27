@@ -5,6 +5,7 @@
 #import "LSRoute.h"
 #import "LSRouteStore.h"
 #import "LSPlaceVisit.h"
+#import "LSSpeedView.h"
 #import <MapKit/MapKit.h>
 NS_ASSUME_NONNULL_BEGIN
 
@@ -76,9 +77,13 @@ FOUNDATION_EXPORT UIButton *LSPlainIconButton(NSString *symbol, NSString *label,
 @property (nonatomic, strong) UIButton *toButton;
 @property (nonatomic, strong) UISegmentedControl *endpointSegment;
 @property (nonatomic, strong) UISegmentedControl *profileSegment;
-@property (nonatomic, strong) UIButton *speedButton;
-@property (nonatomic, strong) NSArray<UIButton *> *speedChips;
-@property (nonatomic, strong) UIStackView *speedRow;
+@property (nonatomic, strong) LSSpeedView *speedView;
+// While the speed is typed: the top of the keyboard on the screen, and how much of the planner's
+// scroll view is under it.
+@property (nonatomic) CGRect keyboardFrame;
+@property (nonatomic) CGFloat keyboardCover;
+// When the trip time may follow the slider again; working it out takes a while on a long route.
+@property (nonatomic) NSTimeInterval speedPreviewAt;
 @property (nonatomic, strong) UIButton *drawPathButton;
 // The drift pattern the next run of the draft plays with, so its trip time is the one shown.
 @property (nonatomic) NSUInteger draftVariationSeed;
@@ -135,6 +140,7 @@ FOUNDATION_EXPORT UIButton *LSPlainIconButton(NSString *symbol, NSString *label,
 - (void)setSelection:(CLLocationCoordinate2D)coordinate name:(NSString *)name;
 - (void)renderSelectedLocation;
 - (void)openPlaceChooser:(NSString *)title coordinate:(CLLocationCoordinate2D)coordinate completion:(void (^)(CLLocationCoordinate2D, NSString *))completion;
+- (void)makeRoomForKeyboard; // For the speed field, while it is typed in.
 - (void)showMessage:(NSString *)message;
 - (void)showMessage:(NSString *)message symbol:(nullable NSString *)symbol;
 - (void)updateRadiusPreview;
@@ -319,7 +325,6 @@ FOUNDATION_EXPORT NSURL * _Nullable LSWriteTrackFile(NSData *trackPoints, NSStri
 @property (nonatomic, strong) UIView *routeStatsWrap;
 @property (nonatomic, copy) NSArray<LSRouteStatView *> *routeStats;
 @property (nonatomic, strong) UIView *routeToolsWrap;
-@property (nonatomic, strong, nullable) UIView *routeTip;
 @property (nonatomic) NSUInteger routeExportRevision;
 // Link and file imports: a token per import, so a superseded one can clear its busy status.
 @property (nonatomic) NSUInteger routeImportToken;

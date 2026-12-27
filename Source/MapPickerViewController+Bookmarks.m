@@ -1880,11 +1880,11 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     if (route.fromTrack) {
         [parts addObject:spoken ? @"recorded track" : @"track"];
     } else {
-        // Legs can each have their own path (#28): "driving and walking paths".
-        NSMutableOrderedSet<NSString *> *paths = [NSMutableOrderedSet orderedSetWithObject:route.path];
-        for (LSArchivedLeg *leg in route.legs) [paths addObject:leg.path];
-        NSString *names = [NSListFormatter localizedStringByJoiningStrings:paths.array];
-        [parts addObject:[NSString stringWithFormat:paths.count > 1 ? @"%@ paths" : @"%@ path", names]];
+        // Legs can each have their own path (#28): "roads and streets on foot".
+        NSDictionary<NSString *, NSString *> *names = @{@"driving": @"roads", @"walking": @"streets on foot", @"direct": @"off the streets"};
+        NSMutableOrderedSet<NSString *> *paths = [NSMutableOrderedSet orderedSetWithObject:names[route.path] ?: names[@"walking"]];
+        for (LSArchivedLeg *leg in route.legs) [paths addObject:names[leg.path] ?: names[@"walking"]];
+        [parts addObject:[NSListFormatter localizedStringByJoiningStrings:paths.array]];
     }
     NSString *ago = LSSavedAgo(route.createdAt);
     [parts addObject:spoken ? [NSString stringWithFormat:@"saved %@", ago] : ago];

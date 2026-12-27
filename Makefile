@@ -20,6 +20,7 @@ LocationSpoofer_FILES = \
 	Source/RouteMotion.c \
 	Source/LSSpeed.c \
 	Source/LSUnits.m \
+	Source/LSSpeedView.m \
 	Source/LSRealLocation.m \
 	Source/LSPlaceNames.m \
 	Source/LSRecordLog.c \

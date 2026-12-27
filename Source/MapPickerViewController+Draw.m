@@ -104,7 +104,7 @@ static const NSUInteger kLSMaximumDrawnPoints = 500;
     self.drawLabel.font = LSFont(UIFontTextStyleFootnote, UIFontWeightSemibold, 22);
     self.drawLabel.textAlignment = NSTextAlignmentCenter;
     UIButton *cancel = LSTextButton(@"Cancel", nil);
-    cancel.accessibilityHint = @"Stops drawing and leaves the path as it was.";
+    cancel.accessibilityHint = @"Stops drawing and leaves the line as it was.";
     [cancel addTarget:self action:@selector(cancelDrawingTapped) forControlEvents:UIControlEventTouchUpInside];
     self.drawUndoButton = LSIconButton(@"arrow.uturn.backward", @"Undo last point");
     [self.drawUndoButton addTarget:self action:@selector(undoDrawnPoint) forControlEvents:UIControlEventTouchUpInside];
@@ -146,7 +146,7 @@ static const NSUInteger kLSMaximumDrawnPoints = 500;
     [self.scroll setContentOffset:CGPointZero animated:LSMapAnimationsEnabled()];
     [self focusMapOnDrawing];
     LSHapticSelection();
-    LSAnnounce([NSString stringWithFormat:@"Drawing %@. Tap the map along the path, in order, then Done.", title]);
+    LSAnnounce([NSString stringWithFormat:@"Drawing %@. Tap the map along the way, in order, then Done.", title]);
     if (UIAccessibilityIsVoiceOverRunning()) UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, self.drawLabel);
 }
 
@@ -168,8 +168,8 @@ static const NSUInteger kLSMaximumDrawnPoints = 500;
 
 - (void)updateDrawLabel {
     NSUInteger count = [self drawnPointCount];
-    self.drawLabel.text = count == 0 ? @"Tap along the path, in order"
-        : (count >= kLSMaximumDrawnPoints ? @"That is the most points a drawn path can have"
+    self.drawLabel.text = count == 0 ? @"Tap along the way, in order"
+        : (count >= kLSMaximumDrawnPoints ? @"That is the most points a drawn line can have"
                                           : [NSString stringWithFormat:@"%lu %@ · tap to add more", (unsigned long)count, count == 1 ? @"point" : @"points"]);
     self.drawUndoButton.enabled = count > 0;
 }
@@ -226,7 +226,7 @@ static const NSUInteger kLSMaximumDrawnPoints = 500;
     if (!self.isDrawingPath) return;
     [self endDrawing];
     LSHapticSelection();
-    LSAnnounce(@"Drawing canceled. The path is as it was.");
+    LSAnnounce(@"Drawing canceled. The line is as it was.");
     // Starting to draw stopped a lookup that was still running.
     if (!self.fetchedRoute) [self fetchRoute];
 }
