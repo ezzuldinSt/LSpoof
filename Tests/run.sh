@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the host tests for the parts of LSpoof that don't need UIKit: the motion
-# model, the track codecs, the recorder's filter, GPX/TCX/FIT reading and writing, map links, the saved
+# model, the speed slider's scale, the route line's arrows, the track codecs, the recorder's filter, GPX/TCX/FIT reading and writing, map links, the saved
 # route format, OpenStreetMap's roads, garages and drive-thrus, and the joystick's motion.
 #
 #   Tests/run.sh          # all tests
@@ -30,7 +30,7 @@ fi
 
 # shellcheck disable=SC2086
 "$CC" -std=c11 -O1 -g -Wall -Wextra $SANITIZE -o "$OUT/motion_tests" \
-    Tests/motion_tests.c Source/RouteMotion.c Source/RouteGeometry.c Source/LSSpeed.c -lm
+    Tests/motion_tests.c Source/RouteMotion.c Source/RouteGeometry.c Source/LSSpeed.c Source/LSLineArrows.c -lm
 run motion_tests
 # shellcheck disable=SC2086
 "$CC" -std=c11 -O1 -g -Wall -Wextra $SANITIZE -o "$OUT/codec_tests" \

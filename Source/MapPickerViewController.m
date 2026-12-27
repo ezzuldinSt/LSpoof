@@ -2633,6 +2633,9 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
 - (void)mapViewDidFinishRenderingMap:(MKMapView *)map fullyRendered:(BOOL)fullyRendered {
     if (map == self.mapView && fullyRendered) [self setMapState:LSMapStateReady];
 }
+- (void)mapView:(MKMapView *)map regionDidChangeAnimated:(__unused BOOL)animated {
+    if (map == self.mapView) [self mapZoomChanged];
+}
 - (MKAnnotationView *)mapView:(MKMapView *)map viewForAnnotation:(id<MKAnnotation>)annotation {
     if ([annotation isKindOfClass:MKUserLocation.class]) return nil;
     if ([annotation isKindOfClass:LSMovingAnnotation.class] || [annotation isKindOfClass:LSRealAnnotation.class]) {
@@ -2667,8 +2670,8 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     view.glyphImage = [UIImage systemImageNamed:annotation == self.pin && self.placeApplied ? @"checkmark" : @"mappin"];
     // The place card names the pin; a caption under it only crowded the map.
     if (annotation == self.pin) view.titleVisibility = MKFeatureVisibilityHidden;
-    if ([annotation isKindOfClass:LSStartAnnotation.class]) { view.markerTintColor = LSSuccessColor(); view.glyphImage = [UIImage systemImageNamed:@"figure.walk"]; }
-    if ([annotation isKindOfClass:LSDestinationAnnotation.class]) { view.markerTintColor = LSErrorColor(); view.glyphImage = [UIImage systemImageNamed:@"flag.checkered"]; }
+    if ([annotation isKindOfClass:LSStartAnnotation.class]) { view.markerTintColor = LSSuccessColor(); view.glyphImage = nil; view.glyphText = @"A"; }
+    if ([annotation isKindOfClass:LSDestinationAnnotation.class]) { view.markerTintColor = LSErrorColor(); view.glyphImage = nil; view.glyphText = @"B"; }
     if ([annotation isKindOfClass:LSStopAnnotation.class]) {
         NSUInteger index = [self.routeStops indexOfObject:(LSStopAnnotation *)annotation];
         view.markerTintColor = LSWarningColor();

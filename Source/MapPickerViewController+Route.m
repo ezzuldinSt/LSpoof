@@ -7,6 +7,8 @@
 #import "LSUnits.h"
 #import "LSSpeed.h"
 #import "RouteMotion.h"
+#import "RouteGeometry.h"
+#import "LSLineArrows.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/runtime.h>
 
@@ -729,8 +731,9 @@ static UIButton *LSTransportButton(NSString *symbol, NSString *label, CGFloat di
 }
 @end
 
-// Route line: one gradient overlay so the travelled part can be dimmed with a single redraw.
-@interface LSRouteLineRenderer : MKGradientPolylineRenderer
+// Route line. The travelled part is left out of the stroke, which shows the grey line under it.
+// Not a gradient renderer: MapKit at times drew that one twice as wide, over its own outline.
+@interface LSRouteLineRenderer : MKPolylineRenderer
 @property (nonatomic) CGFloat traveled;
 - (void)applyTraveled:(CGFloat)location traits:(UITraitCollection *)traits;
 @end
@@ -740,13 +743,9 @@ static UIButton *LSTransportButton(NSString *symbol, NSString *label, CGFloat di
 - (void)applyTraveled:(CGFloat)location traits:(UITraitCollection *)traits {
     _configured = YES;
     _traveled = location;
-    UIColor *route = [LSRouteColor() resolvedColorWithTraitCollection:traits];
-    UIColor *done = [LSRouteTraveledColor() resolvedColorWithTraitCollection:traits];
-    // Drawn off the main thread, so the colours are resolved here rather than left dynamic.
-    if (location <= 0) [self setColors:@[route, route] atLocations:@[@0, @1]];
-    else if (location >= 1) [self setColors:@[done, done] atLocations:@[@0, @1]];
-    else [self setColors:@[done, done, route, route] atLocations:@[@0, @(location), @(location), @1]];
-    [super setStrokeColor:route];
+    BOOL all = location >= 1;
+    self.strokeStart = all ? 0 : MAX(0, location);
+    [super setStrokeColor:[all ? LSRouteTraveledColor() : LSRouteColor() resolvedColorWithTraitCollection:traits]];
 }
 // The picker re-tints every polyline when the appearance changes; take that as the cue to
 // resolve this route's own colours again.
@@ -756,17 +755,101 @@ static UIButton *LSTransportButton(NSString *symbol, NSString *label, CGFloat di
 }
 @end
 
-// Outline drawn under the route line; keeps its own colour through appearance changes.
+// Drawn under the route line: its outline, and the grey of the travelled part. Keeps its own colour
+// through appearance changes.
 @interface LSRouteCasingRenderer : MKPolylineRenderer
+@property (nonatomic, strong) UIColor *color; // LSRouteCasingColor unless set.
 - (void)applyTraits:(UITraitCollection *)traits;
 @end
 @implementation LSRouteCasingRenderer
 - (void)applyTraits:(UITraitCollection *)traits {
-    [super setStrokeColor:[LSRouteCasingColor() resolvedColorWithTraitCollection:traits]];
+    [super setStrokeColor:[self.color ?: LSRouteCasingColor() resolvedColorWithTraitCollection:traits]];
 }
 - (void)setStrokeColor:(UIColor *)color {
     (void)color;
     [self applyTraits:UITraitCollection.currentTraitCollection];
+}
+@end
+
+// Arrows along the line, at even distances on the screen. An overlay of its own above the line.
+@interface LSRouteArrows : NSObject <MKOverlay>
+@property (nonatomic, readonly) CLLocationCoordinate2D coordinate;
+@property (nonatomic, readonly) MKMapRect boundingMapRect;
+@property (nonatomic, strong, readonly) MKPolyline *line;
+@property (nonatomic, strong, readonly) NSData *along; // How far along the line each point is, in map points.
+- (instancetype)initWithLine:(MKPolyline *)line;
+@end
+@implementation LSRouteArrows
+- (instancetype)initWithLine:(MKPolyline *)line {
+    self = [super init];
+    if (!self) return nil;
+    _line = line;
+    _coordinate = line.coordinate;
+    // An arrow reaches a little past the line, which may have no width at all.
+    MKMapRect rect = line.boundingMapRect;
+    double spare = MAX(400, MAX(rect.size.width, rect.size.height) * 0.12);
+    _boundingMapRect = MKMapRectInset(rect, -spare, -spare);
+    NSUInteger count = line.pointCount;
+    const MKMapPoint *points = line.points;
+    NSMutableData *along = [NSMutableData dataWithLength:count * sizeof(double)];
+    double *at = along.mutableBytes;
+    for (NSUInteger i = 1; i < count; i++) at[i] = at[i - 1] + hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+    _along = along;
+    return self;
+}
+@end
+
+@interface LSRouteArrowRenderer : MKOverlayRenderer
+// Screen points per map point. The arrows are drawn into the map and would grow with it.
+@property (atomic) double zoom;
+- (void)applyTraits:(UITraitCollection *)traits;
+@end
+@implementation LSRouteArrowRenderer {
+    UIColor *_fill, *_outline;
+}
+- (void)applyTraits:(UITraitCollection *)traits {
+    BOOL dark = traits.userInterfaceStyle == UIUserInterfaceStyleDark;
+    UIColor *outline = [dark ? LSRouteCasingColor() : LSRouteColor() resolvedColorWithTraitCollection:traits];
+    // Drawn off the main thread.
+    @synchronized (self) { _fill = UIColor.whiteColor; _outline = [outline colorWithAlphaComponent:1]; }
+}
+- (void)drawMapRect:(MKMapRect)rect zoomScale:(MKZoomScale)zoomScale inContext:(CGContextRef)context {
+    LSRouteArrows *arrows = (LSRouteArrows *)self.overlay;
+    UIColor *fill, *outline;
+    @synchronized (self) { fill = _fill; outline = _outline; }
+    if (![arrows isKindOfClass:LSRouteArrows.class] || !fill) return;
+    double zoom = self.zoom > 0 ? self.zoom : zoomScale, point = 1 / zoom;
+    const double *along = arrows.along.bytes;
+    NSUInteger count = arrows.line.pointCount;
+    double gap = count > 1 ? LSArrowGap(along[count - 1], 84 * point, 40 * point) : 0;
+    enum { most = 400 };
+    LSLineArrow found[most];
+    MKMapRect near = MKMapRectInset(rect, -12 * point, -12 * point);
+    LSLineRect area = {near.origin.x, near.origin.y, near.size.width, near.size.height};
+    size_t shown = LSArrowsInRect((const LSLinePoint *)arrows.line.points, along, count, gap, 9 * point, area, found, most);
+    if (!shown) return;
+    CGContextSetFillColorWithColor(context, fill.CGColor);
+    CGContextSetStrokeColorWithColor(context, outline.CGColor);
+    CGContextSetLineJoin(context, kCGLineJoinRound);
+    CGContextSetLineWidth(context, 3 * point);
+    // The tip ahead, a notch behind.
+    static const CGPoint shape[] = {{6.5, 0}, {-4.5, 5.5}, {-2, 0}, {-4.5, -5.5}};
+    for (size_t i = 0; i < shown; i++) {
+        CGPoint middle = [self pointForMapPoint:MKMapPointMake(found[i].x, found[i].y)];
+        CGMutablePathRef path = CGPathCreateMutable();
+        for (int corner = 0; corner < 4; corner++) {
+            CGFloat ahead = shape[corner].x * point, side = shape[corner].y * point;
+            CGPoint at = CGPointMake(middle.x + found[i].dx * ahead - found[i].dy * side, middle.y + found[i].dy * ahead + found[i].dx * side);
+            if (corner) CGPathAddLineToPoint(path, NULL, at.x, at.y); else CGPathMoveToPoint(path, NULL, at.x, at.y);
+        }
+        CGPathCloseSubpath(path);
+        // The outline first, so the fill keeps its size.
+        CGContextAddPath(context, path);
+        CGContextStrokePath(context);
+        CGContextAddPath(context, path);
+        CGContextFillPath(context);
+        CGPathRelease(path);
+    }
 }
 @end
 
@@ -1095,6 +1178,13 @@ static NSData *LSReversedPoints(NSData *points) {
     for (NSUInteger index = 0; index < count; index++) to[index] = from[count - 1 - index];
     return reversed;
 }
+static double LSMetersToLine(MKPolyline *line, LSRouteCoordinate point, size_t *part) {
+    NSUInteger count = line.pointCount;
+    NSMutableData *points = [NSMutableData dataWithLength:count * sizeof(CLLocationCoordinate2D)];
+    _Static_assert(sizeof(CLLocationCoordinate2D) == sizeof(LSRouteCoordinate), "both are a latitude and a longitude");
+    [line getCoordinates:points.mutableBytes range:NSMakeRange(0, count)];
+    return LSRouteMetersToLine(points.bytes, count, point, part);
+}
 // The points of a direct leg between its two places; nil for a straight line.
 static NSData *LSPointsBetween(MKPolyline *line, CLLocationCoordinate2D from, CLLocationCoordinate2D to) {
     NSUInteger count = line.pointCount;
@@ -1112,7 +1202,8 @@ static NSString *LSLegCacheKey(CLLocationCoordinate2D from, CLLocationCoordinate
 }
 
 // Marker symbols and colours for From, a stop and To.
-static NSString *const kLSTargetSymbols[] = {@"circle.circle.fill", @"plus.circle.fill", @"mappin.circle.fill"};
+// A, 1, 2, B: the same in the list, on the map and in the one-line summary.
+static NSString *const kLSTargetSymbols[] = {@"a.circle.fill", @"plus.circle.fill", @"b.circle.fill"};
 static UIColor *LSTargetColor(NSInteger target) {
     return target == LSEndpointFrom ? LSSuccessColor() : (target == LSEndpointStop ? LSWarningColor() : LSErrorColor());
 }
@@ -1275,7 +1366,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     self.routeAddRail.lineBelow = YES;
     self.stopsStack = LSStack(@[], 0);
     self.addStopButton = LSAddStopButton();
-    self.addStopButton.accessibilityHint = @"Adds a place to pass through between From and To. Up to 10 stops.";
+    self.addStopButton.accessibilityHint = @"Adds a place to pass through, where it is on the way from From to To. Up to 10 stops.";
     [self.addStopButton addTarget:self action:@selector(addStopTapped) forControlEvents:UIControlEventTouchUpInside];
     // With stops, a leg row under From and under each stop sets how that leg is travelled.
     self.fromVisitButton = LSRowIconButton(@"building.2", @"Type of place for From");
@@ -1478,8 +1569,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     LSRoute *route = session.retainedRoute;
     if (!route || route.pointCount < 2) return;
     self.fetchedRoute = route;
-    self.routePolyline = route.polyline;
-    self.routeCasing = [MKPolyline polylineWithPoints:route.polyline.points count:route.polyline.pointCount];
+    [self setRouteLine:route.polyline];
     NSArray<LSRouteWaypoint *> *waypoints = route.waypoints;
     LSRouteWaypoint *first = waypoints.firstObject, *last = waypoints.lastObject;
     self.startPin = [[LSStartAnnotation alloc] init];
@@ -1890,11 +1980,11 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 
 - (void)setRouteLineDimmed:(BOOL)dimmed {
     if (dimmed) [self cancelRouteDrawIn];
-    for (MKOverlayRenderer *renderer in @[self.routeLineRenderer ?: (id)NSNull.null, self.routeCasingRenderer ?: (id)NSNull.null]) {
-        if (![renderer isKindOfClass:MKOverlayRenderer.class]) continue;
+    for (MKOverlayRenderer *renderer in [self routeRenderers]) {
         renderer.alpha = [self routeLineAlpha];
         [renderer setNeedsDisplay];
     }
+    [self updateRouteTrail];
 }
 
 // Hidden until its draw-in, faint while a leg is drawn over it.
@@ -2134,6 +2224,53 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     if (self.startPin && self.endPin) [self fetchRoute];
 }
 
+// Where a new stop goes: into the leg it is on or near, so the route passes it on the way. Last while
+// From or To is still open, as there is no way yet.
+- (NSUInteger)placeForStopAt:(CLLocationCoordinate2D)coordinate {
+    NSArray<MKPointAnnotation *> *from = [self legDepartures];
+    if (from.count < 2) return self.routeStops.count;
+    NSMutableData *placeData = [NSMutableData dataWithLength:(from.count + 1) * sizeof(LSRouteCoordinate)];
+    LSRouteCoordinate *places = placeData.mutableBytes, stop = {coordinate.latitude, coordinate.longitude};
+    for (NSUInteger index = 0; index <= from.count; index++) {
+        CLLocationCoordinate2D at = index < from.count ? from[index].coordinate : self.endPin.coordinate;
+        places[index] = (LSRouteCoordinate){at.latitude, at.longitude};
+    }
+    // The streets of the built route say more than the way the crow flies.
+    LSRoute *route = self.fetchedRoute;
+    BOOL built = route.legs.count == from.count && !route.fromTrack;
+    NSMutableData *offData = [NSMutableData dataWithLength:from.count * sizeof(double)];
+    double *off = offData.mutableBytes;
+    for (NSUInteger leg = 0; built && leg < from.count; leg++) off[leg] = LSMetersToLine([route pathForLegAtIndex:leg].polyline, stop, NULL);
+    double near = MIN(500, MAX(60, route.distance * 0.03)); // About a finger's width with the whole route in sight.
+    return LSRouteLegForStop(places, from.count + 1, built ? off : NULL, near, stop);
+}
+
+// A stop set into a leg: both halves go on the way the leg did, and a drawn line is shared out.
+- (void)divideLeg:(NSUInteger)leg at:(LSStopAnnotation *)stop {
+    NSArray<MKPointAnnotation *> *places = [self legDepartures];
+    if (leg >= places.count) return;
+    MKPointAnnotation *from = places[leg], *to = [self arrivalOfLeg:leg];
+    LSLegChoice *first = LSLegChoiceOf(from), *second = LSLegChoiceOf(stop);
+    second.transport = first.transport;
+    second.speedKmh = first.speedKmh;
+    NSData *drawn = [self drawnPointsForLeg:leg];
+    if (!drawn) return;
+    size_t part = 0;
+    LSMetersToLine([self directPathForLeg:leg].polyline, (LSRouteCoordinate){stop.coordinate.latitude, stop.coordinate.longitude}, &part);
+    NSUInteger size = sizeof(CLLocationCoordinate2D), before = MIN(part * size, drawn.length);
+    LSSetDrawing(first, [drawn subdataWithRange:NSMakeRange(0, before)], from.coordinate, stop.coordinate, stop);
+    LSSetDrawing(second, [drawn subdataWithRange:NSMakeRange(before, drawn.length - before)], stop.coordinate, to.coordinate, to);
+}
+
+- (void)insertStop:(LSStopAnnotation *)stop atIndex:(NSUInteger)index {
+    [self willEditRoute:[NSString stringWithFormat:@"added stop %lu", (unsigned long)index + 1]];
+    self.selectionRevision++;
+    [self divideLeg:index at:stop];
+    [self.routeStops insertObject:stop atIndex:index];
+    [self.mapView addAnnotation:stop];
+    [self stopsChanged];
+}
+
 - (void)addStopAt:(CLLocationCoordinate2D)coordinate name:(NSString *)name {
     if (!CLLocationCoordinate2DIsValid(coordinate)) return;
     if (self.routeStops.count >= kLSMaximumStops) {
@@ -2141,15 +2278,28 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         LSHapticWarning();
         return;
     }
-    [self willEditRoute:[NSString stringWithFormat:@"added stop %lu", (unsigned long)self.routeStops.count + 1]];
-    self.selectionRevision++;
     LSStopAnnotation *stop = [[LSStopAnnotation alloc] init];
     stop.coordinate = coordinate;
     stop.subtitle = name.length ? name : @"Map point";
-    [self.routeStops addObject:stop];
-    [self.mapView addAnnotation:stop];
-    LSAnnounce([NSString stringWithFormat:@"Stop %lu added", (unsigned long)self.routeStops.count]);
-    [self stopsChanged];
+    [self keepDrawing]; // It may change the leg the stop belongs to.
+    NSUInteger last = self.routeStops.count, index = MIN([self placeForStopAt:coordinate], last);
+    [self insertStop:stop atIndex:index];
+    if (index == last) { LSAnnounce([NSString stringWithFormat:@"Stop %lu added", (unsigned long)index + 1]); return; }
+    // The stops after it moved up a number, so say where it went.
+    __weak typeof(self) weakSelf = self;
+    [self offer:@"Put last" message:[NSString stringWithFormat:@"Added on the way, as stop %lu.", (unsigned long)index + 1] symbol:@"point.topleft.down.to.point.bottomright.curvepath" action:^{
+        [weakSelf putStopLast:stop];
+    }];
+}
+
+// Instead of on the way. As if it had been added there, so one Undo takes it out again.
+- (void)putStopLast:(LSStopAnnotation *)stop {
+    [self takeBackRouteEditQuietly:YES];
+    if ([self.routeStops containsObject:stop] || self.routeStops.count >= kLSMaximumStops) return;
+    [self setSettings:[[LSLegChoice alloc] init] ofPlace:stop];
+    [self insertStop:stop atIndex:self.routeStops.count];
+    LSHapticSelection();
+    [self showMessage:[NSString stringWithFormat:@"Now stop %lu, the last one.", (unsigned long)self.routeStops.count] symbol:@"arrow.down.to.line"];
 }
 
 - (void)moveStop:(LSStopAnnotation *)stop to:(CLLocationCoordinate2D)coordinate name:(NSString *)name {
@@ -2260,9 +2410,9 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     switch (self.endpoint) {
         case LSEndpointFrom: self.mapHintLabel.text = @"Next tap sets From. Drag a pin to move it."; break;
         case LSEndpointStop:
-            self.mapHintLabel.text = self.routeStops.count < kLSMaximumStops
-                ? [NSString stringWithFormat:@"Next tap adds stop %lu.", (unsigned long)self.routeStops.count + 1]
-                : @"10 stops is the most. Remove one to add another.";
+            if (self.routeStops.count >= kLSMaximumStops) self.mapHintLabel.text = @"10 stops is the most. Remove one to add another.";
+            else if (self.startPin && self.endPin) self.mapHintLabel.text = @"Next tap adds a stop on the way.";
+            else self.mapHintLabel.text = [NSString stringWithFormat:@"Next tap adds stop %lu.", (unsigned long)self.routeStops.count + 1];
             break;
         case LSEndpointTo: self.mapHintLabel.text = @"Next tap sets To. Drag a pin to move it."; break;
     }
@@ -2463,8 +2613,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     [self cancelDirections];
     [self cancelRouteDrawIn];
     [self removeRouteOverlays];
-    self.routePolyline = nil;
-    self.routeCasing = nil;
+    [self setRouteLine:nil];
     self.fetchedRoute = nil;
     self.routeLineStale = NO;
     self.draftRecordedPace = NO;
@@ -2646,8 +2795,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     [self cancelRouteDrawIn];
     [self removeRouteOverlays];
     self.fetchedRoute = route;
-    self.routePolyline = route.polyline;
-    self.routeCasing = [MKPolyline polylineWithPoints:route.polyline.points count:route.polyline.pointCount];
+    [self setRouteLine:route.polyline];
     BOOL drawIn = LSMapAnimationsEnabled() && self.mapView.window && !self.mapView.hidden && self.tab == LSPickerTabRoute;
     // Set before the overlays are added, so their renderers start hidden for the draw-in.
     self.routeDrawInPending = drawIn;
@@ -2673,9 +2821,20 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 - (void)removeRouteOverlays {
     if (self.routePolyline) [self.mapView removeOverlay:self.routePolyline];
     if (self.routeCasing) [self.mapView removeOverlay:self.routeCasing];
+    if (self.routeTrail) [self.mapView removeOverlay:self.routeTrail];
+    if (self.routeArrows) [self.mapView removeOverlay:self.routeArrows];
 }
 
-// The shell shows and hides the route line per tab and after a map retry; the outline follows it.
+// The line, with its outline, the grey of its travelled part and its arrows.
+- (void)setRouteLine:(nullable MKPolyline *)line {
+    self.routePolyline = line;
+    self.routeCasing = line ? [MKPolyline polylineWithPoints:line.points count:line.pointCount] : nil;
+    self.routeTrail = line ? [MKPolyline polylineWithPoints:line.points count:line.pointCount] : nil;
+    self.routeArrows = line ? [[LSRouteArrows alloc] initWithLine:line] : nil;
+}
+
+// The shell shows and hides the route line per tab and after a map retry; its outline and arrows
+// follow it.
 - (void)syncRouteCasing {
     MKMapView *map = self.mapView;
     MKPolyline *casing = self.routeCasing;
@@ -2685,6 +2844,33 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     BOOL casingShown = [overlays containsObject:casing];
     if (lineShown && !casingShown) [map insertOverlay:casing belowOverlay:self.routePolyline];
     else if (!lineShown && casingShown) [map removeOverlay:casing];
+    BOOL trailShown = self.routeTrail && [overlays containsObject:self.routeTrail];
+    if (lineShown && !trailShown && self.routeTrail) [map insertOverlay:self.routeTrail belowOverlay:self.routePolyline];
+    else if (!lineShown && trailShown) [map removeOverlay:self.routeTrail];
+    BOOL arrowsShown = self.routeArrows && [overlays containsObject:self.routeArrows];
+    if (lineShown && !arrowsShown && self.routeArrows) [map insertOverlay:self.routeArrows aboveOverlay:self.routePolyline];
+    else if (!lineShown && arrowsShown) [map removeOverlay:self.routeArrows];
+}
+
+// Screen points per map point, also with the map turned.
+- (double)mapZoom {
+    MKMapView *map = self.mapView;
+    CGPoint middle = CGPointMake(CGRectGetMidX(map.bounds), CGRectGetMidY(map.bounds));
+    if (map.bounds.size.width < 1) return 0;
+    CLLocationCoordinate2D a = [map convertPoint:middle toCoordinateFromView:map];
+    CLLocationCoordinate2D b = [map convertPoint:CGPointMake(middle.x + 60, middle.y) toCoordinateFromView:map];
+    if (!CLLocationCoordinate2DIsValid(a) || !CLLocationCoordinate2DIsValid(b)) return 0;
+    MKMapPoint from = MKMapPointForCoordinate(a), to = MKMapPointForCoordinate(b);
+    double apart = hypot(to.x - from.x, to.y - from.y);
+    return apart > 0 && isfinite(apart) ? 60 / apart : 0;
+}
+
+- (void)mapZoomChanged {
+    LSRouteArrowRenderer *arrows = self.routeArrowRenderer;
+    double zoom = [self mapZoom];
+    if (!arrows || !(zoom > 0) || fabs(zoom / MAX(arrows.zoom, 1e-12) - 1) < 0.04) return;
+    arrows.zoom = zoom;
+    [arrows setNeedsDisplay];
 }
 
 - (void)restyleRouteOverlays {
@@ -2702,6 +2888,23 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         [casing applyTraits:traits];
         [casing setNeedsDisplay];
     }
+    if ([self.routeTrailRenderer isKindOfClass:LSRouteCasingRenderer.class]) {
+        LSRouteCasingRenderer *trail = (LSRouteCasingRenderer *)self.routeTrailRenderer;
+        trail.lineWidth = LSRouteLineWidth();
+        [trail applyTraits:traits];
+        [trail setNeedsDisplay];
+    }
+    [self.routeArrowRenderer applyTraits:traits];
+    [self.routeArrowRenderer setNeedsDisplay];
+}
+
+// What the route is drawn with, to dim, hide or show it as one. The grey has an alpha of its own.
+- (NSArray<MKOverlayRenderer *> *)routeRenderers {
+    NSMutableArray<MKOverlayRenderer *> *renderers = [NSMutableArray array];
+    for (id renderer in @[self.routeLineRenderer ?: (id)NSNull.null, self.routeCasingRenderer ?: (id)NSNull.null, self.routeArrowRenderer ?: (id)NSNull.null]) {
+        if ([renderer isKindOfClass:MKOverlayRenderer.class]) [renderers addObject:renderer];
+    }
+    return renderers;
 }
 
 // How far along the drawn route the applied playback is, in the polyline's own length measure.
@@ -2742,6 +2945,16 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     self.routeTraveledAt = now;
     [renderer applyTraveled:location traits:self.mapView.traitCollection];
     [renderer setNeedsDisplay];
+    [self updateRouteTrail];
+}
+
+// Only while there is a travelled part: its edge would show along the whole line.
+- (CGFloat)routeTrailAlpha { return self.routeTraveledShown > 0 && self.routeTraveledShown < 1 ? [self routeLineAlpha] : 0; }
+- (void)updateRouteTrail {
+    MKPolylineRenderer *trail = self.routeTrailRenderer;
+    if (!trail || fabs(trail.alpha - [self routeTrailAlpha]) < 0.001) return;
+    trail.alpha = [self routeTrailAlpha];
+    [trail setNeedsDisplay];
 }
 
 #pragma mark - Draw-in
@@ -2829,11 +3042,12 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 }
 
 - (void)revealRouteOverlays {
-    for (MKOverlayRenderer *renderer in @[self.routeLineRenderer ?: (id)NSNull.null, self.routeCasingRenderer ?: (id)NSNull.null]) {
-        if (![renderer isKindOfClass:MKOverlayRenderer.class] || renderer.alpha >= 1) continue;
+    for (MKOverlayRenderer *renderer in [self routeRenderers]) {
+        if (renderer.alpha >= 1) continue;
         renderer.alpha = 1;
         [renderer setNeedsDisplay];
     }
+    [self updateRouteTrail];
 }
 
 // Waits for the camera move to the new route to settle (the visible rect stops changing),
@@ -4177,9 +4391,15 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         NSDictionary *attributes = @{NSFontAttributeName: font, NSForegroundColorAttributeName: UIColor.labelColor};
         NSAttributedString *(^marker)(NSInteger) = ^NSAttributedString *(NSInteger target) {
             UIColor *color = [LSFillColor(LSTargetColor(target)) resolvedColorWithTraitCollection:traits];
-            UIImage *image = [UIImage systemImageNamed:kLSTargetSymbols[target] withConfiguration:[UIImageSymbolConfiguration configurationWithFont:font scale:UIImageSymbolScaleMedium]];
-            NSMutableAttributedString *mark = [[NSAttributedString attributedStringWithAttachment:
-                [NSTextAttachment textAttachmentWithImage:[image imageWithTintColor:color renderingMode:UIImageRenderingModeAlwaysOriginal]]] mutableCopy];
+            UIImageSymbolConfiguration *size = [UIImageSymbolConfiguration configurationWithFont:font scale:UIImageSymbolScaleMedium];
+            // A white letter, as on the rail and on the map.
+            UIImageSymbolConfiguration *colors = [UIImageSymbolConfiguration configurationWithPaletteColors:@[UIColor.whiteColor, color]];
+            UIImage *symbol = [UIImage systemImageNamed:kLSTargetSymbols[target] withConfiguration:[size configurationByApplyingConfiguration:colors]];
+            // In text a symbol has one colour, so both are drawn into a plain image.
+            NSTextAttachment *attachment = [[NSTextAttachment alloc] init];
+            attachment.image = [[[UIGraphicsImageRenderer alloc] initWithSize:symbol.size] imageWithActions:^(__unused UIGraphicsImageRendererContext *context) { [symbol drawAtPoint:CGPointZero]; }];
+            attachment.bounds = CGRectMake(0, (font.capHeight - symbol.size.height) / 2, symbol.size.width, symbol.size.height);
+            NSMutableAttributedString *mark = [[NSAttributedString attributedStringWithAttachment:attachment] mutableCopy];
             [mark appendAttributedString:[[NSAttributedString alloc] initWithString:@"\u00A0" attributes:attributes]];
             return mark;
         };
@@ -4626,6 +4846,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         self.routeLineRenderer = renderer;
         self.routeTraveledShown = location;
         self.routeTraveledAt = NSProcessInfo.processInfo.systemUptime;
+        [self updateRouteTrail];
         return renderer;
     }
     if (self.routeCasing && (id)overlay == self.routeCasing) {
@@ -4638,6 +4859,25 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         self.routeCasingRenderer = renderer;
         return renderer;
     }
+    if (self.routeTrail && (id)overlay == self.routeTrail) {
+        LSRouteCasingRenderer *renderer = [[LSRouteCasingRenderer alloc] initWithPolyline:self.routeTrail];
+        renderer.color = LSRouteTraveledColor();
+        renderer.lineWidth = LSRouteLineWidth();
+        renderer.lineCap = kCGLineCapRound;
+        renderer.lineJoin = kCGLineJoinRound;
+        [renderer applyTraits:traits];
+        renderer.alpha = [self routeTrailAlpha];
+        self.routeTrailRenderer = renderer;
+        return renderer;
+    }
+    if (self.routeArrows && (id)overlay == self.routeArrows) {
+        LSRouteArrowRenderer *renderer = [[LSRouteArrowRenderer alloc] initWithOverlay:self.routeArrows];
+        [renderer applyTraits:traits];
+        renderer.zoom = [self mapZoom];
+        renderer.alpha = [self routeLineAlpha];
+        self.routeArrowRenderer = renderer;
+        return renderer;
+    }
     return nil;
 }
 
@@ -4646,19 +4886,14 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     view.titleVisibility = MKFeatureVisibilityAdaptive;
     view.subtitleVisibility = MKFeatureVisibilityHidden;
     if ([annotation isKindOfClass:LSStartAnnotation.class]) {
-        // From shows how the trip (its first leg) is played: on foot, by bike or by car.
-        LSLegChoice *first = self.endPin ? objc_getAssociatedObject(annotation, &ls_legChoiceKey) : nil;
-        NSString *activity = LSActivityForKmh(isfinite(first.speedKmh) && first ? first.speedKmh : self.draftSpeedKmh);
-        NSString *glyph = [activity isEqualToString:@"walking"] ? @"figure.walk" : ([activity isEqualToString:@"running"] ? @"figure.run"
-            : ([activity isEqualToString:@"cycling"] ? @"bicycle" : @"car.fill"));
         view.markerTintColor = LSFillColor(LSSuccessColor());
-        view.glyphText = nil;
-        view.glyphImage = [UIImage systemImageNamed:glyph];
+        view.glyphImage = nil;
+        view.glyphText = @"A";
         view.accessibilityLabel = [NSString stringWithFormat:@"From: %@", LSPlaceText(annotation)];
     } else if ([annotation isKindOfClass:LSDestinationAnnotation.class]) {
         view.markerTintColor = LSFillColor(LSErrorColor());
-        view.glyphText = nil;
-        view.glyphImage = [UIImage systemImageNamed:@"flag.checkered"];
+        view.glyphImage = nil;
+        view.glyphText = @"B";
         view.accessibilityLabel = [NSString stringWithFormat:@"To: %@", LSPlaceText(annotation)];
     } else if ([annotation isKindOfClass:LSStopAnnotation.class]) {
         NSUInteger index = [self.routeStops indexOfObject:(LSStopAnnotation *)annotation];
