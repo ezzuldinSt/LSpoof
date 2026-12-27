@@ -2476,11 +2476,10 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
 - (void)openSettings {
     LSSettingsViewController *settings = [[LSSettingsViewController alloc] init];
     __weak typeof(self) weakSelf = self;
-    settings.didSave = ^{
+    settings.didChange = ^{
         typeof(self) self = weakSelf;
         // The rows and the planner show the chosen units.
         [self reloadSavedPlaces]; [self updateRouteUI]; [self updateRadiusPreview]; [self updateRealLocation]; [self refreshSession];
-        [self showMessage:@"Settings saved." symbol:@"checkmark.circle.fill"];
     };
     settings.didRestore = ^(NSString *message) {
         typeof(self) self = weakSelf;
