@@ -126,6 +126,7 @@ FOUNDATION_EXPORT UIButton *LSPlainIconButton(NSString *symbol, NSString *label,
 @property (nonatomic, strong) UIButton *fasterButton;
 
 @property (nonatomic, strong) UITableView *savedTable;
+@property (nonatomic) BOOL savedReordering; // The table's own editing is also on while a row is swiped open.
 @property (nonatomic, strong) UIView *savedToolbar;
 @property (nonatomic, strong) UIButton *editSavedButton;
 @property (nonatomic, strong) UILabel *savedHint;
