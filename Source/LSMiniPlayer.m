@@ -9,13 +9,14 @@ static const CGFloat kLSPlayerButton = 40;
 static void LSPlayerSetText(UILabel *label, NSString *text) { if (![label.text isEqualToString:text]) label.text = text; }
 
 // In the words the picker and the button's menu use.
-static NSString *LSPlayerDetail(void) {
+static NSString *LSPlayerDetail(BOOL narrow) {
     LSRouteSimulator *engine = LSRouteSimulator.shared;
     double wait = NAN, rest = engine.remainingTimeEstimate;
     BOOL heldUp = NO;
     NSString *state = LSPlaybackState(engine, NULL, &heldUp, &wait);
     if (isfinite(wait)) return [NSString stringWithFormat:@"%@ · %@", state, LSCountdownText(wait)];
-    NSString *left = isfinite(rest) ? [NSString stringWithFormat:@"%@ left", LSTimeLeftText(rest, NO)]
+    // On the narrowest screens the time and the speed only fit without the word.
+    NSString *left = isfinite(rest) ? [LSTimeLeftText(rest, NO) stringByAppendingString:narrow && !heldUp ? @"" : @" left"]
                                     : [NSString stringWithFormat:@"%@ to go", LSDistanceText(MAX(0, engine.totalDistance - engine.distanceCovered), NO)];
     if (heldUp) return [NSString stringWithFormat:@"%@ · %@", state, left];
     // On the street the name and the numbers say it; in a garage or a drive-thru it is worth a word.
@@ -109,7 +110,7 @@ static NSString *LSPlayerDetail(void) {
     _glass.frame = _ground.frame = frame;
     _glass.effect = shown ? _effect : nil;
     // The blur before Liquid Glass is dense enough by itself.
-    _ground.alpha = !shown ? 0 : (LSLiquidGlassAvailable() ? 0.6 : 0);
+    _ground.alpha = !shown ? 0 : (LSLiquidGlassAvailable() ? 0.75 : 0);
 }
 - (NSArray<UIView *> *)parts { return _onRight ? @[_faster, _play, _slower, _text] : @[_text, _slower, _play, _faster]; }
 
@@ -238,7 +239,7 @@ static NSString *LSPlayerDetail(void) {
         _play.configuration = config;
         _play.accessibilityLabel = _play.largeContentTitle = paused ? @"Resume route" : @"Pause route";
     }
-    if (!_words) LSPlayerSetText(_detail, LSPlayerDetail());
+    if (!_words) LSPlayerSetText(_detail, LSPlayerDetail(self.bounds.size.width < 340));
     NSString *label = [NSString stringWithFormat:@"%@, %@", _title.text, _detail.text];
     if (![_bar.accessibilityLabel isEqualToString:label]) _bar.accessibilityLabel = label;
 }

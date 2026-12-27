@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <CoreLocation/CoreLocation.h>
+#import <MapKit/MapKit.h>
 
 NS_ASSUME_NONNULL_BEGIN
 // Cartographic palette. Every colour adapts to dark mode and Increase Contrast. The light
@@ -16,6 +17,9 @@ FOUNDATION_EXPORT NSString *LSSessionSymbol(NSInteger mode);
 FOUNDATION_EXPORT NSString *LSSessionTitle(NSInteger mode);
 
 FOUNDATION_EXPORT UILabel *LSLabel(NSString *text, UIFontTextStyle style);
+// The largest text size a symbol follows. The words beside it have a largest size of their own, which iOS
+// does not apply to a symbol made for the same font: it went on growing to twice their height.
+FOUNDATION_EXPORT void LSCapSymbol(UIView *view);
 FOUNDATION_EXPORT UILabel *LSSectionLabel(NSString *text);
 FOUNDATION_EXPORT UIFont *LSFont(UIFontTextStyle style, UIFontWeight weight, CGFloat maximumPointSize);
 FOUNDATION_EXPORT UIFont *LSMonospacedFont(UIFontTextStyle style);
@@ -33,7 +37,13 @@ FOUNDATION_EXPORT void LSSetButtonGlow(UIButton *button, BOOL glow);
 FOUNDATION_EXPORT UIButton *LSIconButton(NSString *symbol, NSString *accessibilityLabel);
 // Round playback control: Pause and Resume prominent, Slower and Faster not. The label is its name for
 // VoiceOver and the Large Content Viewer.
+// A segmented control with this app's titles, which follow the text size and the appearance.
+@interface LSSegments : UISegmentedControl
+@end
 FOUNDATION_EXPORT UIButton *LSTransportButton(NSString *symbol, NSString *label, CGFloat diameter, BOOL prominent);
+// Its symbol kept the white of the dark look in the light one once the phone had been turned: call this
+// when the look changes.
+FOUNDATION_EXPORT void LSRenewTransportButton(UIButton *button);
 // Compact capsule action, optionally selectable.
 FOUNDATION_EXPORT UIButton *LSChipButton(NSString *title, NSString * _Nullable symbol);
 // Selected chips are filled and bold, and show a checkmark when they have no symbol (or when
@@ -68,8 +78,13 @@ FOUNDATION_EXPORT UIStackView *LSRow(NSArray<UIView *> *views, CGFloat spacing);
 // what stretches and wraps. Only priorities still at UIKit's defaults are raised (by one).
 FOUNDATION_EXPORT void LSRowPrefersText(UIStackView *row);
 FOUNDATION_EXPORT UIView *LSInsetPanel(UIView *content);
+// For views that were just moved from one glass panel to another. iOS makes the colour of a card on glass
+// translucent when it gets there and undoes it when it leaves; moved straight over it only undoes it, and
+// the cards are black squares. This sets the colours of the cards and cells anew.
+FOUNDATION_EXPORT void LSRenewCards(UIView *view);
 FOUNDATION_EXPORT UIView *LSFieldRow(NSString *title, UITextField *field, UILabel *error);
 FOUNDATION_EXPORT void LSInstallNumberToolbar(UITextField *field, id target, SEL action);
+FOUNDATION_EXPORT void LSRunKeyboardGuideToEdge(UIView *container);
 FOUNDATION_EXPORT void LSAnchorAboveKeyboard(UIView *content, UIView *container);
 FOUNDATION_EXPORT void LSSizeTableHeader(UITableView *table, UIView *header);
 // Messages posted in the same run-loop turn are spoken together, queued after current speech.
@@ -80,11 +95,20 @@ FOUNDATION_EXPORT void LSHapticSelection(void);
 FOUNDATION_EXPORT void LSHapticSuccess(void);
 FOUNDATION_EXPORT void LSHapticWarning(void);
 FOUNDATION_EXPORT BOOL LSMapAnimationsEnabled(void);
+FOUNDATION_EXPORT NSString *LSPlainDigits(NSString *text);
+FOUNDATION_EXPORT NSNumber * _Nullable LSParseQuantity(NSString * _Nullable text, NSLocale *locale);
+FOUNDATION_EXPORT MKCoordinateRegion LSRegionAround(CLLocationCoordinate2D coordinate, CLLocationDistance meters);
+// How far a button of LSButton stands out on both sides of the column it is in.
+FOUNDATION_EXPORT void LSSetButtonReach(UIButton *button, CGFloat reach);
 FOUNDATION_EXPORT NSNumber * _Nullable LSParseDecimal(NSString * _Nullable text, NSLocale *locale);
 // Two decimal numbers separated by a comma, semicolon or whitespace, e.g. pasted "37.77, -122.42".
 FOUNDATION_EXPORT BOOL LSParseCoordinatePair(NSString * _Nullable text, CLLocationCoordinate2D *coordinate);
 FOUNDATION_EXPORT NSString *LSFormatDecimal(double value, NSUInteger fractionDigits);
 FOUNDATION_EXPORT NSString *LSCoordinateText(CLLocationCoordinate2D coordinate);
+// The same for a line of text that can wrap: never broken between the two numbers.
+FOUNDATION_EXPORT NSString *LSWholeCoordinateText(CLLocationCoordinate2D coordinate);
+// "2.2 km · 1 stop · 1 minute ago": short facts are not broken inside when the line wraps.
+FOUNDATION_EXPORT NSString *LSJoinFacts(NSArray<NSString *> *facts);
 FOUNDATION_EXPORT NSString *LSRelativeDate(NSDate *date);
 @class LSResumeOffer;
 // "From about 3.2 km · 12 min left": where a stopped route would go on from (#20).
@@ -107,6 +131,9 @@ FOUNDATION_EXPORT BOOL LSLiquidGlassAvailable(void);
 // Increase Contrast or Reduce Transparency, where the material turns opaque). Put content in
 // contentView. It clips, so it cannot cast a shadow: use LSGlassPanel for depth.
 FOUNDATION_EXPORT UIVisualEffectView *LSGlassView(CGFloat cornerRadius, BOOL interactive);
+// The page's colour behind a glass view with words on it, in its superview and as large and round as it is.
+// Without it a name on the map shines through them. Clear where the material is a blur, which needs none.
+FOUNDATION_EXPORT UIView *LSAddGlassGround(UIVisualEffectView *glass, CGFloat alpha);
 // Rounds a view's layer and, from iOS 26, tells UIKit about it: Liquid Glass and the menus that
 // grow out of a control take their shape from there and are square without it.
 FOUNDATION_EXPORT void LSSetCornerRadius(UIView *view, CGFloat radius);
@@ -170,6 +197,8 @@ FOUNDATION_EXPORT UIStackView *LSAdaptiveRow(NSArray<UIView *> *views, CGFloat s
 FOUNDATION_EXPORT UILabel *LSPillLabel(NSString *text, UIColor *color);
 // Floating glass panel over the map: soft shadow, LSGlassView inside, content inset on all sides.
 FOUNDATION_EXPORT UIView *LSGlassPanel(UIView *content, CGFloat cornerRadius, CGFloat inset);
+// How much of the page's colour lies behind the panel's glass.
+FOUNDATION_EXPORT void LSSetPanelGround(UIView *panel, CGFloat alpha);
 // Takes the glass and shadow away, and gives them back; what stands on it stays.
 FOUNDATION_EXPORT void LSSetPanelGlass(UIView *panel, BOOL shown);
 // Same, as a capsule: glass corners and shadow stay at half the height through layout and

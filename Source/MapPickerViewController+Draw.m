@@ -114,6 +114,7 @@ static const NSUInteger kLSMaximumDrawnPoints = 500;
     UIStackView *buttons = LSRow(@[cancel, self.drawUndoButton, done], 12);
     buttons.distribution = UIStackViewDistributionEqualSpacing;
     UIView *bar = LSGlassPanel(LSStack(@[self.drawLabel, buttons], 2), 18, 10);
+    LSSetPanelGround(bar, 0.6);
     bar.translatesAutoresizingMaskIntoConstraints = NO;
     [self.mapContainer addSubview:bar];
     UILayoutGuide *guide = self.mapVisibleGuide;

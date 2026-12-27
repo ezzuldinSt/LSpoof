@@ -1,3 +1,4 @@
+#import "LSFadingScroll.h"
 #import "MapPickerViewController.h"
 #import "SessionController.h"
 #import "BookmarksManager.h"
@@ -24,7 +25,7 @@ FOUNDATION_EXPORT NSString *LSPlaceText(id<MKAnnotation> place);
 FOUNDATION_EXPORT UIButton *LSPlainIconButton(NSString *symbol, NSString *label, UIColor *tint, UIColor * _Nullable fill);
 
 // The Saved list. In the panel over the map a drag down at its top moves the panel.
-@interface LSSheetTable : UITableView
+@interface LSSheetTable : LSFadingTableView
 @property (nonatomic) BOOL inPanel;
 @end
 @interface MapPickerViewController () <UITableViewDataSource, UITableViewDelegate, UIDocumentPickerDelegate>
@@ -443,6 +444,7 @@ FOUNDATION_EXPORT NSURL * _Nullable LSWriteTrackFile(NSData *trackPoints, NSStri
 @interface MapPickerViewController (LSRouteParts)
 - (void)setRouteFeedback:(nullable NSString *)text tone:(LSRouteTone)tone;
 - (void)adoptSettingsOfOptions:(LSPlaybackOptions *)options roads:(BOOL)roads;
+- (void)openRouteEditor;
 - (void)applyLegSpeedsToDraft;
 - (void)applyWaitsToDraft;
 - (void)showDraftRoute:(LSRoute *)route;
@@ -509,7 +511,7 @@ typedef NS_ENUM(NSInteger, LSSheetHeight) { LSSheetLow, LSSheetHalf, LSSheetFull
 @property (nonatomic, strong, nullable) UIView *sheet;
 @property (nonatomic, strong) UIScrollView *sheetScroll;
 @property (nonatomic, strong) UIStackView *sheetStack;
-@property (nonatomic, strong) UIView *sheetSolid, *sheetGrabber;
+@property (nonatomic, strong) UIView *sheetGrabber;
 @property (nonatomic, strong) NSLayoutConstraint *sheetTop;
 @property (nonatomic, weak, nullable) UIPanGestureRecognizer *sheetFooterDrag;
 @property (nonatomic) LSSheetHeight sheetHeight;
@@ -520,7 +522,9 @@ typedef NS_ENUM(NSInteger, LSSheetHeight) { LSSheetLow, LSSheetHalf, LSSheetFull
 @property (nonatomic, strong, nullable) NSMutableDictionary<NSNumber *, NSArray<NSNumber *> *> *sheetHeights; // By tab: the height it was left at.
 @property (nonatomic, strong) UIStackView *placeInfo;   // The place's state, name and coordinates.
 @property (nonatomic, strong) UIScrollView *placeScroll;
-@property (nonatomic, strong) NSLayoutConstraint *savedBottom;
+@property (nonatomic, strong) UIView *sideBody;            // The side panel's inside: the planner or the Saved list.
+@property (nonatomic, strong) UIStackView *placeStack;
+@property (nonatomic, copy) NSArray<UIButton *> *routeStatusButtons; // Resume, Build and the other way to go.
 @property (nonatomic) CGFloat sheetDragFrom, sheetDragTop;
 @property (nonatomic) NSUInteger sheetMapRevision;
 @property (nonatomic) BOOL routeFitted;             // The map shows the whole route, until it is moved.

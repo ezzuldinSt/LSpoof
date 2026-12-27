@@ -233,6 +233,7 @@ static LSTraitStack *LSRouteRow(NSArray<UIView *> *views, CGFloat spacing, UISta
 @implementation LSRouteStatView {
     BOOL _hero, _trailing;
     NSString *_value;
+    UIStackView *_stack;
 }
 - (instancetype)initHero:(BOOL)hero trailing:(BOOL)trailing {
     self = [super initWithFrame:CGRectZero];
@@ -248,6 +249,7 @@ static LSTraitStack *LSRouteRow(NSArray<UIView *> *views, CGFloat spacing, UISta
     _captionLabel.font = LSFont(UIFontTextStyleFootnote, UIFontWeightMedium, 22);
     _captionLabel.textColor = UIColor.secondaryLabelColor;
     UIStackView *stack = LSStack(@[_valueLabel, _captionLabel], 0);
+    _stack = stack;
     [self addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[
         [stack.topAnchor constraintEqualToAnchor:self.topAnchor], [stack.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
@@ -298,6 +300,9 @@ static LSTraitStack *LSRouteRow(NSArray<UIView *> *views, CGFloat spacing, UISta
     UIFont *value = _hero ? LSHeroNumberFont(48, UIFontWeightBold) : LSNumberFont(UIFontTextStyleTitle1, UIFontWeightBold, 44);
     UIFont *unit = _hero ? LSNumberFont(UIFontTextStyleTitle3, UIFontWeightSemibold, 30) : LSNumberFont(UIFontTextStyleSubheadline, UIFontWeightSemibold, 24);
     self.valueLabel.attributedText = LSRouteNumberText(_value ?: @"", value, unit, _valueColor);
+    // Beside the big number both captions share a baseline; this lifts the smaller number to the
+    // big one's, which has more room below it.
+    if (_trailing) [_stack setCustomSpacing:MAX(0, value.descender - LSHeroNumberFont(48, UIFontWeightBold).descender) afterView:self.valueLabel];
 }
 - (void)traitCollectionDidChange:(UITraitCollection *)previous {
     [super traitCollectionDidChange:previous];
@@ -639,7 +644,6 @@ static char ls_routeRelayKey;
     UIStackView *barRow = LSRow(@[_bar, _percentLabel], 10);
     _doneLabel = LSRouteLabel(UIFontTextStyleFootnote, UIFontWeightMedium, 22, UIColor.secondaryLabelColor);
     _leftLabel = LSRouteLabel(UIFontTextStyleFootnote, UIFontWeightMedium, 22, UIColor.secondaryLabelColor);
-    _leftLabel.textAlignment = NSTextAlignmentRight;
     [_doneLabel setContentHuggingPriority:UILayoutPriorityDefaultLow + 1 forAxis:UILayoutConstraintAxisHorizontal];
     // "To go" wraps first when both no longer fit; equal priorities left that to chance.
     [_leftLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultHigh - 1 forAxis:UILayoutConstraintAxisHorizontal];
@@ -681,7 +685,18 @@ static char ls_routeRelayKey;
         [content.topAnchor constraintEqualToAnchor:self.topAnchor], [content.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
         [content.leadingAnchor constraintEqualToAnchor:self.leadingAnchor], [content.trailingAnchor constraintEqualToAnchor:self.trailingAnchor]
     ]];
+    [self alignDistances];
     return self;
+}
+// "To go" stands at the far end, and under "done" where very large text stacks the two.
+- (void)alignDistances {
+    BOOL stacked = UIContentSizeCategoryIsAccessibilityCategory(self.traitCollection.preferredContentSizeCategory);
+    BOOL mirrored = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    self.leftLabel.textAlignment = stacked ? NSTextAlignmentNatural : (mirrored ? NSTextAlignmentLeft : NSTextAlignmentRight);
+}
+- (void)traitCollectionDidChange:(UITraitCollection *)previous {
+    [super traitCollectionDidChange:previous];
+    [self alignDistances];
 }
 - (void)setShowsPlay:(BOOL)shows {
     if (_playHidden == !shows) return;
@@ -1027,6 +1042,7 @@ static UIButton *LSLegButton(void) {
     config.contentInsets = NSDirectionalEdgeInsetsMake(6, 0, 6, 4);
     LSSquareCorners(config);
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    LSCapSymbol(button);
     button.configuration = config;
     button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
     button.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1365,7 +1381,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 
     // What a map tap sets: a plain segmented control (the shell also moves it to To after From
     // is tapped). The rail beside From, the stops and To highlights the same choice.
-    self.endpointSegment = [[UISegmentedControl alloc] initWithItems:@[@"From", @"Stop", @"To"]];
+    self.endpointSegment = [[LSSegments alloc] initWithItems:@[@"From", @"Stop", @"To"]];
     self.endpointSegment.translatesAutoresizingMaskIntoConstraints = NO;
     self.endpointSegment.selectedSegmentIndex = LSEndpointFrom;
     self.endpointSegment.accessibilityLabel = @"Map taps set";
@@ -1380,13 +1396,13 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     self.recordButton.accessibilityLabel = @"Record a route";
     self.recordButton.accessibilityHint = @"Records where the phone really goes, to save, export or replay.";
     [self.recordButton addTarget:self action:@selector(recordTapped) forControlEvents:UIControlEventTouchUpInside];
-    UIStackView *importRow = LSStack(@[LSRow(@[self.importButton, self.recordButton], 8)], 0);
+    UIStackView *importRow = LSStack(@[LSAdaptiveRow(@[self.importButton, self.recordButton], 8)], 0);
     importRow.alignment = UIStackViewAlignmentLeading;
     // Shown while the planner is open over the route that is playing, to fold it away again.
     UIButton *done = LSTextButton(@"Done", nil);
     done.accessibilityHint = @"Folds the route back into one line.";
     [done addTarget:self action:@selector(closeRouteEditor) forControlEvents:UIControlEventTouchUpInside];
-    self.routeEditHeader = LSRouteCollapsible(LSSectionHeader(@"Playing this route", done));
+    self.routeEditHeader = LSRouteCollapsible(LSSectionHeader(@"Applied route", done));
     self.routeEditHeader.hidden = YES;
     UIStackView *endpointContent = LSStack(@[self.routeEditHeader, endpointRow, targetTitle, targets, importRow], 12);
     [endpointContent setCustomSpacing:16 afterView:endpointRow];
@@ -1430,6 +1446,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     // Status card: one line of guidance, progress of the lookup, errors with a way out, and the
     // result. The planner and the map hint already teach, so there is no large empty state.
     self.routeFeedbackIcon = [[UIImageView alloc] init];
+    LSCapSymbol(self.routeFeedbackIcon);
     self.routeFeedbackIcon.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleSubheadline scale:UIImageSymbolScaleMedium];
     [self.routeFeedbackIcon setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [self.routeFeedbackIcon setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
@@ -1487,9 +1504,10 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     UIView *statusCard = LSInsetPanel(status);
     self.routeStatusCard = statusCard;
     self.routeStatusStack = status;
+    self.routeStatusButtons = @[self.resumeRouteButton, self.buildRouteButton, self.routeRecoveryButton];
 
     // How it plays: path geometry, then speed and motion.
-    self.profileSegment = [[UISegmentedControl alloc] initWithItems:@[LSPathName(LSPathTypeAt(0)), LSPathName(LSPathTypeAt(1)), LSPathName(LSPathTypeAt(2))]];
+    self.profileSegment = [[LSSegments alloc] initWithItems:@[LSPathName(LSPathTypeAt(0)), LSPathName(LSPathTypeAt(1)), LSPathName(LSPathTypeAt(2))]];
     self.profileSegment.apportionsSegmentWidthsByContent = YES;
     self.profileSegment.selectedSegmentIndex = 0;
     self.profileSegment.accessibilityLabel = @"Follow";
@@ -2404,14 +2422,15 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 - (void)updateEndpointHint {
     if (self.tab != LSPickerTabRoute) return;
     // Shown in the hint pill over the map, so it stays to one short line.
+    NSString *pins = self.startPin || self.endPin || self.routeStops.count ? @" Drag a pin to move it." : @"";
     switch (self.endpoint) {
-        case LSEndpointFrom: self.mapHintLabel.text = @"Next tap sets From. Drag a pin to move it."; break;
+        case LSEndpointFrom: self.mapHintLabel.text = [@"Next tap sets From." stringByAppendingString:pins]; break;
         case LSEndpointStop:
             if (self.routeStops.count >= kLSMaximumStops) self.mapHintLabel.text = @"10 stops is the most. Remove one to add another.";
             else if (self.startPin && self.endPin) self.mapHintLabel.text = @"Next tap adds a stop on the way.";
             else self.mapHintLabel.text = [NSString stringWithFormat:@"Next tap adds stop %lu.", (unsigned long)self.routeStops.count + 1];
             break;
-        case LSEndpointTo: self.mapHintLabel.text = @"Next tap sets To. Drag a pin to move it."; break;
+        case LSEndpointTo: self.mapHintLabel.text = [@"Next tap sets To." stringByAppendingString:pins]; break;
     }
 }
 
@@ -2790,6 +2809,8 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 
 - (void)showDraftRoute:(LSRoute *)route {
     [self cancelRouteDrawIn];
+    // The pin set last is still selected and stands twice as tall, partly under the header.
+    for (id<MKAnnotation> pin in self.mapView.selectedAnnotations) [self.mapView deselectAnnotation:pin animated:LSMapAnimationsEnabled()];
     [self removeRouteOverlays];
     self.fetchedRoute = route;
     [self setRouteLine:route.polyline];
@@ -4157,7 +4178,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         if (waits) [parts addObject:waits];
         [parts addObjectsFromArray:[self visitSummaryOfRoute:route]];
         [parts addObjectsFromArray:[self roadSummaryOfRoute:route options:options]];
-        self.routeSummary.text = [parts componentsJoinedByString:@" · "];
+        self.routeSummary.text = LSJoinFacts(parts);
     } else {
         self.routeSummary.text = @"";
     }
@@ -4387,6 +4408,12 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     UILabel *label = self.routeTripLabel;
     BOOL rtl = label.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
     NSString *plain = [NSString stringWithFormat:@"%@ %@ %@%@", from, rtl ? @"←" : @"→", to, tail];
+    // A line breaks between the places and not within "127 Walker St".
+    NSString *(^whole)(NSString *) = ^NSString *(NSString *name) {
+        if (name.length > 24) return name;
+        name = [name stringByReplacingOccurrencesOfString:@" " withString:@"\u00A0"];
+        return [name stringByReplacingOccurrencesOfString:@"[-–]" withString:@"$0\u2060" options:NSRegularExpressionSearch range:NSMakeRange(0, name.length)];
+    };
     // Text and appearance both count: the marker colours are resolved into the images.
     NSString *key = [NSString stringWithFormat:@"%@|%ld|%ld|%@", plain, (long)label.traitCollection.userInterfaceStyle,
                      (long)label.traitCollection.accessibilityContrast, label.traitCollection.preferredContentSizeCategory];
@@ -4411,9 +4438,9 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         };
         NSMutableAttributedString *text = [[NSMutableAttributedString alloc] init];
         [text appendAttributedString:marker(LSEndpointFrom)];
-        [text appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"%@ %@ ", from, rtl ? @"←" : @"→"] attributes:attributes]];
+        [text appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"%@\u00A0%@ ", whole(from), rtl ? @"←" : @"→"] attributes:attributes]];
         [text appendAttributedString:marker(LSEndpointTo)];
-        [text appendAttributedString:[[NSAttributedString alloc] initWithString:to attributes:attributes]];
+        [text appendAttributedString:[[NSAttributedString alloc] initWithString:whole(to) attributes:attributes]];
         if (tail.length) {
             [text appendAttributedString:[[NSAttributedString alloc] initWithString:tail
                 attributes:@{NSFontAttributeName: font, NSForegroundColorAttributeName: UIColor.secondaryLabelColor}]];
@@ -4478,10 +4505,6 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         [gauge.timeLeft setValue:LSTimeLeftText(timeLeft, NO) caption:arrives ? [NSString stringWithFormat:@"left · arrives %@", arrives] : @"left"
                           spoken:LSTimeLeftText(timeLeft, YES)];
         double kmh = engine.currentSpeed * 3.6;
-        // Without its row of buttons the set speed or the limit stands with the speed.
-        NSString *set = self.sheetPlays ? gauge.speedLabel.text : nil;
-        [gauge.speedNow setValue:LSSpeedText(kmh) caption:set.length ? [NSString stringWithFormat:@"now · %@%@", [set substringToIndex:1].lowercaseString, [set substringFromIndex:1]] : @"now"
-                          spoken:LSSpokenSpeed(kmh)];
         LSSetText(gauge.doneLabel, [NSString stringWithFormat:@"%@ done", LSDistance(covered)]);
         LSSetText(gauge.leftLabel, [NSString stringWithFormat:@"%@ to go", LSDistance(remaining)]);
         if (paused) detail = @"The location stays put until you resume.";
@@ -4507,6 +4530,10 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
             gauge.speedLabel.accessibilityLabel = @"Speed of the road";
         }
         gauge.speedLabel.accessibilityValue = limits ? LSRoadSpeedText(engine, YES) : recorded ? [NSString stringWithFormat:@"%@ times the recorded pace", LSFormatDecimal(options.paceMultiplier, 2)] : LSSpokenSpeed(chosen);
+        // Without its row of buttons the set speed or the limit stands with the speed.
+        NSString *set = self.sheetPlays ? gauge.speedLabel.text : nil;
+        [gauge.speedNow setValue:LSSpeedText(kmh) caption:set.length ? [NSString stringWithFormat:@"now · %@%@", [set substringToIndex:1].lowercaseString, [set substringFromIndex:1]] : @"now"
+                          spoken:LSSpokenSpeed(kmh)];
         BOOL miles = LSUsesMiles();
         BOOL fastest = recorded ? options.paceMultiplier >= kLSFastestPace - 0.001 : LSNextSpeedKmh(chosen, 1, miles) <= chosen + 0.01;
         BOOL slowest = recorded ? options.paceMultiplier <= kLSSlowestPace + 0.001 : LSNextSpeedKmh(chosen, -1, miles) >= chosen - 0.01;

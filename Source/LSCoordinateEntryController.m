@@ -1,5 +1,7 @@
 #import "LSCoordinateEntryController.h"
 #import "LSUI.h"
+#import "LSPlaceNames.h"
+#import "LSFadingScroll.h"
 #import "LSMapLinks.h"
 #import "LSUnits.h"
 #import <MapKit/MapKit.h>
@@ -34,7 +36,7 @@ static NSString *LSNormalizedCoordinateText(NSString *text) {
                          @[@"\u00A0", @" "], @[@"\u202F", @" "]];
         labels = [NSRegularExpression regularExpressionWithPattern:@"\\b(?:LATITUDE|LONGITUDE|LAT|LNG|LONG|LON)\\b\\s*[:=]?" options:0 error:nil];
     });
-    NSString *result = text.uppercaseString;
+    NSString *result = LSPlainDigits(text).uppercaseString;
     for (NSArray<NSString *> *pair in replacements) result = [result stringByReplacingOccurrencesOfString:pair[0] withString:pair[1]];
     if (!labels) return result;
     return [labels stringByReplacingMatchesInString:result options:0 range:NSMakeRange(0, result.length) withTemplate:@" "];
@@ -183,7 +185,12 @@ static NSString *LSSpokenCoordinate(CLLocationCoordinate2D coordinate) {
             LSFormatDecimal(fabs(coordinate.latitude), 6), coordinate.latitude < 0 ? @"south" : @"north",
             LSFormatDecimal(fabs(coordinate.longitude), 6), coordinate.longitude < 0 ? @"west" : @"east"];
 }
+// Also without the invisible direction marks that Arabic or Hebrew number formats put before a minus.
 static NSString *LSTrimmed(NSString *text) {
+    static NSCharacterSet *marks;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ marks = [NSCharacterSet characterSetWithCharactersInString:@"\u061C\u200E\u200F\u2066\u2067\u2068\u2069"]; });
+    if ([text rangeOfCharacterFromSet:marks].location != NSNotFound) text = [[text componentsSeparatedByCharactersInSet:marks] componentsJoinedByString:@""];
     return [text ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 }
 static BOOL LSTextIsNegative(NSString *text) {
@@ -202,9 +209,10 @@ static CLLocationDistance LSDistanceBetween(CLLocationCoordinate2D a, CLLocation
     CLLocation *first = [[CLLocation alloc] initWithLatitude:a.latitude longitude:a.longitude];
     return [first distanceFromLocation:[[CLLocation alloc] initWithLatitude:b.latitude longitude:b.longitude]];
 }
+// The street first, as everywhere else: an area of interest can be all of Manhattan.
 static NSString *LSPlacemarkName(CLPlacemark *placemark) {
     if (!placemark) return nil;
-    NSArray<NSString *> *candidates = @[placemark.areasOfInterest.firstObject ?: @"", placemark.name ?: @"", placemark.ocean ?: @"",
+    NSArray<NSString *> *candidates = @[placemark.name ?: @"", placemark.thoroughfare ?: @"", placemark.areasOfInterest.firstObject ?: @"", placemark.ocean ?: @"",
                                         placemark.inlandWater ?: @"", placemark.locality ?: @"", placemark.administrativeArea ?: @"", placemark.country ?: @""];
     for (NSString *candidate in candidates) if (candidate.length) return candidate;
     return nil;
@@ -232,14 +240,14 @@ static double LSBearingBetween(CLLocationCoordinate2D from, CLLocationCoordinate
     double bearing = atan2(sin(dLambda) * cos(phi2), cos(phi1) * sin(phi2) - sin(phi1) * cos(phi2) * cos(dLambda)) * 180 / M_PI;
     return fmod(bearing + 360, 360);
 }
-// "Moved 12 m north-east": distance in the user's units and the nearest of eight directions.
+// "Moved 12 m northeast": distance in the user's units and the nearest of eight directions.
 static NSString *LSMoveText(CLLocationCoordinate2D from, CLLocationCoordinate2D to) {
     CLLocationDistance distance = LSDistanceBetween(from, to);
     if (distance == CLLocationDistanceMax) return nil;
     if (distance < 1) return [NSString stringWithFormat:@"Moved less than %@", LSDistanceText(1, NO)];
     static NSArray<NSString *> *names;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ names = @[@"north", @"north-east", @"east", @"south-east", @"south", @"south-west", @"west", @"north-west"]; });
+    dispatch_once(&once, ^{ names = @[@"north", @"northeast", @"east", @"southeast", @"south", @"southwest", @"west", @"northwest"]; });
     long index = lround(LSBearingBetween(from, to) / 45) % 8;
     return [NSString stringWithFormat:@"Moved %@ %@", LSDistanceText(distance, NO), names[(NSUInteger)index]];
 }
@@ -247,6 +255,7 @@ static NSString *LSMoveText(CLLocationCoordinate2D from, CLLocationCoordinate2D 
 static NSString *const kLSMoveArrowSymbol = @"location.north.fill";
 
 // Floating button that lets touches beside it reach the content underneath.
+static const CGFloat kLSEntrySide = 20; // As on the other sheets.
 @interface LSPassThroughView : UIView
 @end
 @implementation LSPassThroughView
@@ -255,41 +264,6 @@ static NSString *const kLSMoveArrowSymbol = @"location.north.fill";
     return hit == self ? nil : hit;
 }
 @end
-
-// Soft fade from clear to the screen background behind the floating action.
-@interface LSFadeView : UIView
-@end
-@implementation LSFadeView
-+ (Class)layerClass { return CAGradientLayer.class; }
-- (instancetype)initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
-    if (!self) return nil;
-    self.translatesAutoresizingMaskIntoConstraints = NO;
-    self.userInteractionEnabled = NO;
-    [self updateColors];
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reduceTransparencyChanged:)
-                                               name:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil];
-    return self;
-}
-- (void)dealloc {
-    [NSNotificationCenter.defaultCenter removeObserver:self];
-}
-- (void)reduceTransparencyChanged:(__unused NSNotification *)notification {
-    [self updateColors];
-}
-- (void)updateColors {
-    UIColor *base = [UIColor.systemGroupedBackgroundColor resolvedColorWithTraitCollection:self.traitCollection];
-    CGFloat solid = LSReduceTransparency() ? 1 : 0.94;
-    CAGradientLayer *gradient = (CAGradientLayer *)self.layer;
-    gradient.colors = @[(id)[base colorWithAlphaComponent:0].CGColor, (id)[base colorWithAlphaComponent:solid].CGColor, (id)[base colorWithAlphaComponent:solid].CGColor];
-    gradient.locations = @[@0, @0.55, @1];
-}
-- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
-    [super traitCollectionDidChange:previousTraitCollection];
-    [self updateColors];
-}
-@end
-
 
 #pragma mark - Inline status line
 
@@ -310,6 +284,7 @@ typedef NS_ENUM(NSInteger, LSEntryTone) { LSEntryToneNeutral, LSEntryToneWorking
     self.translatesAutoresizingMaskIntoConstraints = NO;
     _icon = [[UIImageView alloc] init];
     _icon.contentMode = UIViewContentModeScaleAspectFit;
+    LSCapSymbol(_icon);
     _icon.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleFootnote scale:UIImageSymbolScaleMedium];
     [_icon setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [_icon setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
@@ -386,7 +361,7 @@ static BOOL LSMapDragTaught;
 @property (nonatomic, strong) NSMutableArray<NSLayoutConstraint *> *stackedLayout;
 @property (nonatomic, strong) NSMutableArray<NSLayoutConstraint *> *sideLayout;
 @property (nonatomic) BOOL usesSideLayout;
-@property (nonatomic, strong) UIScrollView *scroll;
+@property (nonatomic, strong) LSFadingScrollView *scroll;
 @property (nonatomic, strong) UIView *smartCard;
 @property (nonatomic, strong) UIStackView *smartRow;
 @property (nonatomic, strong) UITextField *smartField;
@@ -441,6 +416,7 @@ static BOOL LSMapDragTaught;
 @property (nonatomic) BOOL smartInsertIsPaste;
 @property (nonatomic) NSUInteger smartRevision;
 @property (nonatomic, copy) NSString *lastSmartText;
+@property (nonatomic, copy, nullable) NSString *readSmartText; // Read already; what was changed by hand since then counts.
 @property (nonatomic, strong) MKLocalSearch *linkSearch;
 @property (nonatomic, copy) NSString *linkName;
 @property (nonatomic) CLLocationCoordinate2D linkCoordinate;
@@ -479,7 +455,7 @@ static BOOL LSMapDragTaught;
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"Coordinates";
-    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    self.view.backgroundColor = UIColor.clearColor; // LSGlassSheet is behind it.
     [self buildMapCard];
     [self buildForm];
     [self buildFooter];
@@ -496,7 +472,9 @@ static BOOL LSMapDragTaught;
 }
 
 - (void)buildMapCard {
-    self.map = [[MKMapView alloc] init];
+    // A size and a place from the start, or it shows the whole country until the first layout.
+    self.map = [[MKMapView alloc] initWithFrame:CGRectMake(0, 0, 360, 200)];
+    if (CLLocationCoordinate2DIsValid(self.initialCoordinate)) [self.map setRegion:LSRegionAround(self.initialCoordinate, 1400) animated:NO];
     self.map.translatesAutoresizingMaskIntoConstraints = NO;
     // Muted cartography keeps the pin the loudest thing on the preview.
     self.map.preferredConfiguration = [[MKStandardMapConfiguration alloc] initWithElevationStyle:MKMapElevationStyleFlat emphasisStyle:MKStandardMapEmphasisStyleMuted];
@@ -548,16 +526,19 @@ static BOOL LSMapDragTaught;
     [self.pinView addSubview:head];
 
     // First-use hint for direct manipulation; bottom trailing keeps it off the pin and the legal link.
-    UIVisualEffectView *hint = LSGlassView(15, NO);
-    hint.userInteractionEnabled = NO;
     UIImageView *hand = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"hand.draw"]];
     hand.tintColor = UIColor.labelColor;
+    LSCapSymbol(hand);
     hand.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleCaption1 scale:UIImageSymbolScaleMedium];
     UILabel *hintLabel = LSLabel(@"Drag to fine-tune", UIFontTextStyleCaption1);
     hintLabel.font = LSFont(UIFontTextStyleCaption1, UIFontWeightSemibold, 17);
     hintLabel.numberOfLines = 1;
     UIStackView *hintRow = LSRow(@[hand, hintLabel], 5);
-    [hint.contentView addSubview:hintRow];
+    hintRow.layoutMarginsRelativeArrangement = YES;
+    hintRow.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(6, 10, 6, 11);
+    UIView *hint = LSGlassPanel(hintRow, 15, 0);
+    LSSetPanelGround(hint, 0.6);
+    hint.userInteractionEnabled = NO;
     hint.alpha = 0;
     self.dragHint = hint;
 
@@ -589,10 +570,6 @@ static BOOL LSMapDragTaught;
         [stem.widthAnchor constraintEqualToConstant:3],
         [stem.heightAnchor constraintEqualToConstant:12],
         [stem.bottomAnchor constraintEqualToAnchor:self.pinView.bottomAnchor],
-        [hintRow.topAnchor constraintEqualToAnchor:hint.contentView.topAnchor constant:6],
-        [hintRow.bottomAnchor constraintEqualToAnchor:hint.contentView.bottomAnchor constant:-6],
-        [hintRow.leadingAnchor constraintEqualToAnchor:hint.contentView.leadingAnchor constant:10],
-        [hintRow.trailingAnchor constraintEqualToAnchor:hint.contentView.trailingAnchor constant:-11],
         [hint.trailingAnchor constraintEqualToAnchor:self.mapContainer.trailingAnchor constant:-8],
         [hint.bottomAnchor constraintEqualToAnchor:self.mapContainer.bottomAnchor constant:-8]
     ]];
@@ -600,6 +577,7 @@ static BOOL LSMapDragTaught;
     // Readout: what the preview shows, in words. Its text half is one VoiceOver element.
     self.readoutIcon = [[UIImageView alloc] init];
     self.readoutIcon.contentMode = UIViewContentModeScaleAspectFit;
+    LSCapSymbol(self.readoutIcon);
     self.readoutIcon.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleTitle2 scale:UIImageSymbolScaleMedium];
     [self.readoutIcon setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [self.readoutIcon setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
@@ -627,6 +605,7 @@ static BOOL LSMapDragTaught;
     copyConfig.baseForegroundColor = LSAccentTextColor();
     copyConfig.contentInsets = NSDirectionalEdgeInsetsMake(10, 10, 10, 10);
     self.clipboardButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    LSCapSymbol(self.clipboardButton);
     self.clipboardButton.configuration = copyConfig;
     self.clipboardButton.translatesAutoresizingMaskIntoConstraints = NO;
     self.clipboardButton.accessibilityLabel = @"Copy coordinates";
@@ -711,6 +690,7 @@ static BOOL LSMapDragTaught;
         return result;
     };
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    LSCapSymbol(button);
     button.configuration = config;
     button.translatesAutoresizingMaskIntoConstraints = NO;
     button.showsLargeContentViewer = YES;
@@ -743,7 +723,7 @@ static UIView *LSEntryHeader(NSString *text) {
 }
 
 - (void)buildForm {
-    self.scroll = [[UIScrollView alloc] init];
+    self.scroll = [[LSFadingScrollView alloc] init];
     self.scroll.translatesAutoresizingMaskIntoConstraints = NO;
     self.scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
     self.scroll.alwaysBounceVertical = YES;
@@ -782,6 +762,7 @@ static UIView *LSEntryHeader(NSString *text) {
     pasteLook.baseBackgroundColor = LSAccentColor();
     pasteLook.baseForegroundColor = UIColor.whiteColor;
     UIPasteControl *paste = [[UIPasteControl alloc] initWithConfiguration:pasteLook];
+    LSCapSymbol(paste);
     paste.translatesAutoresizingMaskIntoConstraints = NO;
     paste.target = self;
     [paste setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
@@ -812,6 +793,8 @@ static UIView *LSEntryHeader(NSString *text) {
     self.latitudeRow = [self rowWithTitle:@"Latitude" field:self.latitudeField hemisphere:self.latitudeHemisphere status:self.latitudeStatus];
     self.longitudeRow = [self rowWithTitle:@"Longitude" field:self.longitudeField hemisphere:self.longitudeHemisphere status:self.longitudeStatus];
     UIView *fieldsCard = LSInsetPanel(LSStack(@[self.latitudeRow, LSSeparator(), self.longitudeRow], 14));
+    // N and E are not equally wide; their fields end at the same place.
+    [self.latitudeHemisphere.widthAnchor constraintEqualToAnchor:self.longitudeHemisphere.widthAnchor].active = YES;
 
     self.smartField.inputAccessoryView = [self toolbarWithPrevious:NO next:YES sign:NO];
     self.latitudeField.inputAccessoryView = [self toolbarWithPrevious:YES next:YES sign:YES];
@@ -825,19 +808,17 @@ static UIView *LSEntryHeader(NSString *text) {
     [stack setCustomSpacing:LSSpaceXL afterView:self.smartCard];
     [self.scroll addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[
-        [stack.topAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.topAnchor constant:LSSpaceM],
-        [stack.leadingAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.leadingAnchor constant:LSSpaceL],
-        [stack.trailingAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.trailingAnchor constant:-LSSpaceL],
+        [stack.topAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.topAnchor constant:LSSpaceL],
+        [stack.leadingAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.leadingAnchor constant:kLSEntrySide],
+        [stack.trailingAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.trailingAnchor constant:-kLSEntrySide],
         [stack.bottomAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.bottomAnchor constant:-LSSpaceXL],
-        [stack.widthAnchor constraintEqualToAnchor:self.scroll.frameLayoutGuide.widthAnchor constant:-2 * LSSpaceL]
+        [stack.widthAnchor constraintEqualToAnchor:self.scroll.frameLayoutGuide.widthAnchor constant:-2 * kLSEntrySide]
     ]];
 }
 
 - (void)buildFooter {
     // The action floats on the keyboard, so it stays in reach while typing; the content fades
     // out beneath it instead of being cut by a bar.
-    LSFadeView *fade = [[LSFadeView alloc] init];
-    [self.view addSubview:fade];
     self.footer = [[LSPassThroughView alloc] init];
     self.footer.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:self.footer];
@@ -856,20 +837,15 @@ static UIView *LSEntryHeader(NSString *text) {
     }
     [self.footer addSubview:action];
     [NSLayoutConstraint activateConstraints:@[
-        [fade.topAnchor constraintEqualToAnchor:self.footer.topAnchor constant:-LSSpaceXL],
-        [fade.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [fade.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
         [action.topAnchor constraintEqualToAnchor:self.footer.topAnchor constant:LSSpaceS],
         [action.bottomAnchor constraintEqualToAnchor:self.footer.bottomAnchor constant:-LSSpaceS],
-        [action.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-LSSpaceL]
+        [action.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-kLSEntrySide]
     ]];
     // Full width under the preview; in landscape only under the fields (installConstraints).
     self.stackedLayout = [NSMutableArray arrayWithObjects:
-        [fade.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [action.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:LSSpaceL], nil];
+        [action.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:kLSEntrySide], nil];
     self.sideLayout = [NSMutableArray arrayWithObjects:
-        [fade.leadingAnchor constraintEqualToAnchor:self.scroll.leadingAnchor],
-        [action.leadingAnchor constraintEqualToAnchor:self.scroll.leadingAnchor constant:LSSpaceL], nil];
+        [action.leadingAnchor constraintEqualToAnchor:self.scroll.leadingAnchor constant:kLSEntrySide], nil];
 }
 
 - (void)installConstraints {
@@ -877,6 +853,9 @@ static UIView *LSEntryHeader(NSString *text) {
     UIKeyboardLayoutGuide *keyboard = self.view.keyboardLayoutGuide;
     // Docked keyboards resize the viewport; a floating keyboard leaves it usable.
     keyboard.followsUndockedKeyboard = NO;
+    LSRunKeyboardGuideToEdge(self.view);
+    NSLayoutConstraint *footerEnd = [self.footer.bottomAnchor constraintEqualToAnchor:keyboard.topAnchor];
+    footerEnd.priority = 999; // Without a keyboard it stays above the home indicator.
     // The sticky preview takes a share of whatever room the keyboard and footer leave.
     NSLayoutDimension *room = [safe.topAnchor anchorWithOffsetToAnchor:self.footer.topAnchor];
     NSLayoutConstraint *preferred = [self.mapContainer.heightAnchor constraintEqualToConstant:184];
@@ -885,19 +864,19 @@ static UIView *LSEntryHeader(NSString *text) {
     self.mapLimitLarge = [self.mapContainer.heightAnchor constraintLessThanOrEqualToAnchor:room multiplier:0.2];
     [NSLayoutConstraint activateConstraints:@[
         [self.mapCard.topAnchor constraintEqualToAnchor:safe.topAnchor constant:LSSpaceS],
-        [self.mapCard.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:LSSpaceL],
+        [self.mapCard.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:kLSEntrySide],
         // A bottom constraint is active from the first layout (keyboard or not); the footer
         // floats over the end of the content, which is inset by its height.
         [self.scroll.bottomAnchor constraintEqualToAnchor:keyboard.topAnchor],
         [self.scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
         [self.footer.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [self.footer.bottomAnchor constraintEqualToAnchor:keyboard.topAnchor]
+        [self.footer.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor], footerEnd
     ]];
     // Portrait: the sticky preview over the fields, a share of the room the keyboard leaves.
     [self.stackedLayout addObjectsFromArray:@[
-        [self.mapCard.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-LSSpaceL],
+        [self.mapCard.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-kLSEntrySide],
         preferred,
-        [self.scroll.topAnchor constraintEqualToAnchor:self.mapCard.bottomAnchor constant:LSSpaceXS],
+        [self.scroll.topAnchor constraintEqualToAnchor:self.mapCard.bottomAnchor],
         [self.scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
         [self.footer.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor]
     ]];
@@ -906,7 +885,7 @@ static UIView *LSEntryHeader(NSString *text) {
     NSLayoutConstraint *sideBottom = [self.mapCard.bottomAnchor constraintEqualToAnchor:keyboard.topAnchor constant:-LSSpaceS];
     sideBottom.priority = 999; // A very tall keyboard pushes the readout under it, not the layout apart.
     [self.sideLayout addObjectsFromArray:@[
-        [self.mapCard.widthAnchor constraintEqualToAnchor:safe.widthAnchor multiplier:0.44 constant:-LSSpaceL],
+        [self.mapCard.widthAnchor constraintEqualToAnchor:safe.widthAnchor multiplier:0.44 constant:-kLSEntrySide],
         sideBottom,
         [self.scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],
         [self.scroll.leadingAnchor constraintEqualToAnchor:self.mapCard.trailingAnchor constant:LSSpaceXS],
@@ -930,6 +909,9 @@ static UIView *LSEntryHeader(NSString *text) {
         self.scroll.contentInset = UIEdgeInsetsMake(0, 0, inset, 0);
         self.scroll.verticalScrollIndicatorInsets = UIEdgeInsetsMake(0, 0, inset, 0);
     }
+    // What scrolls on fades out above the button, and nothing shows behind it.
+    CGFloat covered = CGRectGetMaxY(self.scroll.frame) - CGRectGetMidY(self.footer.frame);
+    if (fabs(self.scroll.fade.covered - covered) > 0.5) self.scroll.fade = (LSFadeEdges){LSSpaceM, LSSpaceXL + inset / 2, covered};
     // While typing, drop the button's subtitle so the bar above the keyboard stays slim.
     BOOL keyboard = CGRectGetHeight(self.view.keyboardLayoutGuide.layoutFrame) > self.view.safeAreaInsets.bottom + 1;
     if (keyboard != self.keyboardVisible) {
@@ -1194,6 +1176,7 @@ static UIView *LSEntryHeader(NSString *text) {
 - (void)smartTextChanged {
     BOOL paste = self.smartInsertIsPaste;
     self.smartInsertIsPaste = NO;
+    self.readSmartText = nil;
     [self invalidateSmartLookup];
     if (!LSTrimmed(self.smartField.text).length) { [self showSmartHint]; return; }
     if (paste) { [self processSmartText:LSSmartTriggerPaste]; return; }
@@ -1203,6 +1186,7 @@ static UIView *LSEntryHeader(NSString *text) {
 - (void)processTypedSmartText { [self processSmartText:LSSmartTriggerTyping]; }
 - (void)takeSmartText:(NSString *)text trigger:(LSSmartTrigger)trigger {
     self.smartField.text = text;
+    self.readSmartText = nil;
     [self invalidateSmartLookup];
     [self processSmartText:trigger];
 }
@@ -1214,6 +1198,7 @@ static UIView *LSEntryHeader(NSString *text) {
     if (!text.length) { [self showSmartHint]; return NO; }
     if ([text isEqualToString:self.lastSmartText] && (self.smartStatus.tone == LSEntryToneSuccess || self.smartStatus.tone == LSEntryToneWorking)) return YES;
     BOOL explicit = trigger != LSSmartTriggerTyping;
+    if (explicit && [text isEqualToString:self.readSmartText]) return YES;
     if (text.length > 2048) {
         if (explicit) [self smartFailure:@"That's too long to read as coordinates." haptic:trigger == LSSmartTriggerPaste];
         return NO;
@@ -1221,13 +1206,13 @@ static UIView *LSEntryHeader(NSString *text) {
     CLLocationCoordinate2D coordinate;
     LSCoordinateNotation notation;
     if (LSParseCoordinateText(text, &coordinate, &notation)) {
-        self.lastSmartText = text;
+        self.lastSmartText = self.readSmartText = text;
         [self fillCoordinate:coordinate name:nil message:LSNotationMessage(notation) feedback:explicit];
         return YES;
     }
     NSURL *url = [LSMapLinks firstMapLinkInText:text];
     if (url) {
-        self.lastSmartText = text;
+        self.lastSmartText = self.readSmartText = text;
         [self openMapLink:url feedback:explicit];
         return YES;
     }
@@ -1238,7 +1223,7 @@ static UIView *LSEntryHeader(NSString *text) {
     return NO;
 }
 - (void)smartFailure:(NSString *)message haptic:(BOOL)haptic {
-    self.lastSmartText = nil;
+    self.lastSmartText = self.readSmartText = nil;
     [self.smartStatus setTone:LSEntryToneError text:message spoken:nil];
     if (haptic) LSHapticWarning();
     LSAnnounce(message);
@@ -1284,8 +1269,8 @@ static UIView *LSEntryHeader(NSString *text) {
     [self.smartStatus setTone:LSEntryToneWorking text:[NSString stringWithFormat:@"Finding “%@”…", place.query] spoken:nil];
     MKLocalSearchRequest *request = [[MKLocalSearchRequest alloc] init];
     request.naturalLanguageQuery = place.query;
-    if (place.hasHint) request.region = MKCoordinateRegionMakeWithDistance(CLLocationCoordinate2DMake(place.hintLatitude, place.hintLongitude), 30000, 30000);
-    else if (self.hasPreview) request.region = MKCoordinateRegionMakeWithDistance(self.previewCoordinate, 200000, 200000);
+    if (place.hasHint) request.region = LSRegionAround(CLLocationCoordinate2DMake(place.hintLatitude, place.hintLongitude), 30000);
+    else if (self.hasPreview) request.region = LSRegionAround(self.previewCoordinate, 200000);
     self.linkSearch = [[MKLocalSearch alloc] initWithRequest:request];
     __weak typeof(self) weakSelf = self;
     [self.linkSearch startWithCompletionHandler:^(MKLocalSearchResponse *response, NSError *error) {
@@ -1469,7 +1454,7 @@ static UIView *LSEntryHeader(NSString *text) {
     self.hapticOnLand = NO;
     if (!self.mapShowsPreview) {
         self.mapShowsPreview = YES;
-        [self.map setRegion:MKCoordinateRegionMakeWithDistance(coordinate, 1400, 1400) animated:NO];
+        [self.map setRegion:LSRegionAround(coordinate, 1400) animated:NO];
         [self dropPinAnimated:motion && self.view.window != nil haptic:haptic];
         return;
     }
@@ -1748,7 +1733,7 @@ static UIView *LSEntryHeader(NSString *text) {
     if (self.linkName && LSDistanceBetween(self.previewCoordinate, self.linkCoordinate) < 1) return self.linkName;
     // Nudges of a few metres keep the last answer; reverse lookups are rate limited.
     if (self.resolvedName && LSDistanceBetween(self.previewCoordinate, self.resolvedCoordinate) < 25) return self.resolvedName;
-    return nil;
+    return LSKnownPlaceName(self.previewCoordinate); // Saved, applied or looked up before.
 }
 - (NSString *)previewContext {
     if (!self.hasPreview || [self.previewName isEqualToString:self.linkName]) return nil;
@@ -1847,6 +1832,7 @@ static UIView *LSEntryHeader(NSString *text) {
         self.geocoding = NO;
         CLPlacemark *placemark = error ? nil : placemarks.firstObject;
         NSString *name = LSPlacemarkName(placemark);
+        if (placemark) [LSPlaceNames.shared rememberPlacemark:placemark at:coordinate];
         if (name) {
             self.resolvedName = name;
             self.resolvedContext = LSPlacemarkContext(placemark, name);
@@ -1888,6 +1874,7 @@ static UIView *LSEntryHeader(NSString *text) {
 }
 - (void)choose {
     if (self.finished) return;
+    if (self.userMovingMap) [self finishMapAdjustment]; // It still glides: where it is now.
     self.choosing = YES; // choose announces the first problem itself.
     [self.view endEditing:YES];
     self.choosing = NO;
@@ -1903,6 +1890,7 @@ static UIView *LSEntryHeader(NSString *text) {
     [self updateDraftPreviewImmediately:YES];
     CLLocationCoordinate2D coordinate = CLLocationCoordinate2DMake([self valueForField:self.latitudeField].doubleValue, [self valueForField:self.longitudeField].doubleValue);
     NSString *name = [self previewName];
+    if (![name isEqualToString:self.linkName]) name = LSKnownPlaceName(coordinate) ?: name; // With its town, as on the map.
     self.finished = YES;
     [self stopLookups];
     LSHapticSuccess();

@@ -2,6 +2,7 @@
 #import "LSPlaceNames.h"
 #import "LSCoordinateEntryController.h"
 #import "LSUI.h"
+#import "LSFadingScroll.h"
 #import "LSMapLinks.h"
 #import "BookmarksManager.h"
 #import "PersistenceManager.h"
@@ -445,6 +446,7 @@ static UIView *LSStatusView(NSString *text, NSString *symbol, BOOL busy) {
     } else {
         UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbol.length ? symbol : @"info.circle"]];
         icon.tintColor = UIColor.secondaryLabelColor;
+        LSCapSymbol(icon);
         icon.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleSubheadline scale:UIImageSymbolScaleLarge];
         lead = icon;
     }
@@ -493,13 +495,14 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
 @property (nonatomic, strong) UIActivityIndicatorView *fieldSpinner;
 @property (nonatomic, strong) UIView *captionHolder;
 @property (nonatomic, strong) UILabel *caption;
-@property (nonatomic, strong) UITableView *table;
+@property (nonatomic, strong) LSFadingTableView *table;
 @property (nonatomic, strong) UIView *chipsHeader;
 @property (nonatomic, strong) UIView *plainHeader;
-@property (nonatomic, strong) UIScrollView *chipsScroll;
+@property (nonatomic, strong) LSChipStrip *chipsScroll;
 @property (nonatomic, strong) NSArray<UIButton *> *chips;
 @property (nonatomic) BOOL wantsChips;
 @property (nonatomic) CGFloat chipsInset;
+@property (nonatomic, strong) NSLayoutConstraint *searchLeading, *searchTrailing, *captionLeading;
 @property (nonatomic) CGFloat headerWidth;
 @property (nonatomic, copy) UIContentSizeCategory headerCategory;
 @property (nonatomic) NSUInteger placesSectionIndex;
@@ -554,7 +557,7 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    self.view.backgroundColor = UIColor.clearColor; // LSGlassSheet is behind it.
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel target:self action:@selector(cancel)];
     UIBarButtonItem *coordinates = [[UIBarButtonItem alloc] initWithTitle:@"Coordinates" style:UIBarButtonItemStylePlain target:self action:@selector(enterCoordinates)];
     coordinates.accessibilityHint = @"Opens latitude and longitude fields.";
@@ -570,8 +573,9 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
     self.searchBar.searchBarStyle = UISearchBarStyleMinimal;
     self.searchBar.placeholder = @"Place, address, coordinates or link";
     UISearchTextField *field = self.searchBar.searchTextField;
-    field.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    field.font = LSFont(UIFontTextStyleBody, UIFontWeightRegular, 28);
     field.adjustsFontForContentSizeCategory = YES;
+    LSCapSymbol(self.searchBar); // Its height follows the text size and not the font's.
     // Offers places from Maps, Messages and Contacts above the keyboard.
     field.textContentType = UITextContentTypeLocation;
     self.searchBar.accessibilityLabel = @"Search places";
@@ -586,15 +590,17 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
     searchHolder.translatesAutoresizingMaskIntoConstraints = NO;
     self.searchBar.translatesAutoresizingMaskIntoConstraints = NO;
     [searchHolder addSubview:self.searchBar];
+    self.searchLeading = [self.searchBar.leadingAnchor constraintEqualToAnchor:searchHolder.leadingAnchor constant:8];
+    self.searchTrailing = [self.searchBar.trailingAnchor constraintEqualToAnchor:searchHolder.trailingAnchor constant:-8];
     [NSLayoutConstraint activateConstraints:@[
         [self.searchBar.topAnchor constraintEqualToAnchor:searchHolder.topAnchor],
         [self.searchBar.bottomAnchor constraintEqualToAnchor:searchHolder.bottomAnchor],
-        [self.searchBar.leadingAnchor constraintEqualToAnchor:searchHolder.leadingAnchor constant:8],
-        [self.searchBar.trailingAnchor constraintEqualToAnchor:searchHolder.trailingAnchor constant:-8]
+        self.searchLeading, self.searchTrailing
     ]];
     [self buildCaption];
 
-    self.table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
+    self.table = [[LSFadingTableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
+    self.table.fade = (LSFadeEdges){LSSpaceL, 0, 0};
     self.table.dataSource = self;
     self.table.delegate = self;
     self.table.backgroundColor = UIColor.clearColor;
@@ -628,6 +634,7 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
 - (void)buildCaption {
     UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"location.magnifyingglass"]];
     icon.tintColor = UIColor.secondaryLabelColor;
+    LSCapSymbol(icon);
     icon.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleFootnote scale:UIImageSymbolScaleMedium];
     [icon setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [icon setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
@@ -637,10 +644,11 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
     UIView *holder = [[UIView alloc] init];
     holder.translatesAutoresizingMaskIntoConstraints = NO;
     [holder addSubview:row];
+    self.captionLeading = [row.leadingAnchor constraintEqualToAnchor:holder.leadingAnchor constant:LSSpaceXL];
     [NSLayoutConstraint activateConstraints:@[
         [row.topAnchor constraintEqualToAnchor:holder.topAnchor],
         [row.bottomAnchor constraintEqualToAnchor:holder.bottomAnchor constant:-LSSpaceXS],
-        [row.leadingAnchor constraintEqualToAnchor:holder.leadingAnchor constant:LSSpaceXL],
+        self.captionLeading,
         [row.trailingAnchor constraintLessThanOrEqualToAnchor:holder.trailingAnchor constant:-LSSpaceXL]
     ]];
     holder.hidden = !LSRegionUsable(self.searchRegion);
@@ -711,7 +719,11 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
     if (fabs(leading - self.chipsInset) > 0.5) {
         self.chipsInset = leading;
         self.chipsScroll.contentInset = UIEdgeInsetsMake(0, leading, 0, self.table.layoutMargins.right);
-        self.chipsScroll.contentOffset = CGPointMake(-leading, 0);
+        [self.chipsScroll scrollToStart];
+        // The field stands 8 pt inside its bar. The line under it begins where the headers do.
+        self.searchLeading.constant = leading - 8;
+        self.searchTrailing.constant = 8 - self.table.layoutMargins.right;
+        self.captionLeading.constant = leading + 20;
     }
 }
 - (void)traitCollectionDidChange:(UITraitCollection *)previous {
@@ -749,12 +761,8 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
     self.chips = chips;
     [self updateChips];
     UIStackView *row = LSRow(chips, LSSpaceS);
-    UIScrollView *scroll = [[UIScrollView alloc] init];
-    scroll.translatesAutoresizingMaskIntoConstraints = NO;
-    scroll.showsHorizontalScrollIndicator = NO;
+    LSChipStrip *scroll = [[LSChipStrip alloc] initWithRow:row];
     scroll.alwaysBounceHorizontal = YES;
-    scroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
-    [scroll addSubview:row];
     self.chipsScroll = scroll;
     UIView *holder = [[UIView alloc] init];
     holder.accessibilityContainerType = UIAccessibilityContainerTypeSemanticGroup;
@@ -764,11 +772,6 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
     NSLayoutConstraint *bottom = [scroll.bottomAnchor constraintEqualToAnchor:holder.bottomAnchor constant:-LSSpaceXS];
     bottom.priority = 999;
     [NSLayoutConstraint activateConstraints:@[
-        [row.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],
-        [row.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
-        [row.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
-        [row.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
-        [row.heightAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.heightAnchor],
         [scroll.topAnchor constraintEqualToAnchor:holder.topAnchor constant:LSSpaceS],
         bottom,
         [scroll.leadingAnchor constraintEqualToAnchor:holder.leadingAnchor],
@@ -1075,7 +1078,7 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
     // Text-only places are looked up near where the link's map was looking.
     MKLocalSearchRequest *request = [[MKLocalSearchRequest alloc] init];
     request.naturalLanguageQuery = text;
-    if (place.hasHint) request.region = MKCoordinateRegionMakeWithDistance(CLLocationCoordinate2DMake(place.hintLatitude, place.hintLongitude), 30000, 30000);
+    if (place.hasHint) request.region = LSRegionAround(CLLocationCoordinate2DMake(place.hintLatitude, place.hintLongitude), 30000);
     else if (LSRegionUsable(self.searchRegion)) request.region = self.searchRegion;
     self.smartRow = [self linkRow:[NSString stringWithFormat:@"Finding “%@”…", text] detail:source busy:YES];
     [self rebuild];
@@ -1393,7 +1396,7 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
     if (distance) [parts addObject:distance];
     if (info) [parts addObject:info[1]];
     if (row.address) [parts addObject:row.address];
-    row.detail = parts.count ? [parts componentsJoinedByString:@" · "] : LSCoordinateText(row.coordinate);
+    row.detail = parts.count ? LSJoinFacts(parts) : LSWholeCoordinateText(row.coordinate);
     row.bearing = distance ? [self bearingTo:row.coordinate] : NAN;
     NSMutableArray<NSString *> *spoken = [NSMutableArray arrayWithObject:name];
     if (info) [spoken addObject:info[1]];
@@ -1414,7 +1417,7 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
     if (match.location != NSNotFound) row.titleHighlights = @[[NSValue valueWithRange:match]];
     row.symbol = saved ? @"bookmark.fill" : @"clock.arrow.circlepath";
     row.tone = saved ? LSTonePlace : LSToneNeutral;
-    NSString *coordinates = LSCoordinateText(coordinate);
+    NSString *coordinates = LSWholeCoordinateText(coordinate);
     NSString *distance = [self distanceTo:coordinate spoken:NO];
     row.detail = distance ? [NSString stringWithFormat:@"%@ · %@", distance, coordinates] : coordinates;
     row.bearing = distance ? [self bearingTo:coordinate] : NAN;
@@ -1494,7 +1497,7 @@ typedef NS_OPTIONS(NSUInteger, LSSearchOptions) {
     applied.symbol = @"mappin.and.ellipse";
     CLLocation *location = LSSessionController.shared.snapshot.location;
     if (location) {
-        NSString *name = [self appliedName:location.coordinate], *coordinates = LSCoordinateText(location.coordinate);
+        NSString *name = [self appliedName:location.coordinate], *coordinates = LSWholeCoordinateText(location.coordinate);
         applied.detail = name ? [NSString stringWithFormat:@"%@ · %@", name, coordinates] : coordinates;
         applied.detailMonospaced = NSMakeRange(applied.detail.length - coordinates.length, coordinates.length);
         applied.hint = @"Uses the spot the app sees now.";
@@ -1770,6 +1773,17 @@ static NSString *LSRowSizeKey(LSSearchRow *row) {
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
     (void)table;
     return (NSInteger)self.sections[(NSUInteger)section].rows.count;
+}
+// The table's own headers have no largest size, and stood twice as tall as the rows under them.
+- (UIView *)tableView:(UITableView *)table viewForHeaderInSection:(NSInteger)section {
+    NSString *title = self.sections[(NSUInteger)section].title;
+    if (!title.length || !UIContentSizeCategoryIsAccessibilityCategory(self.traitCollection.preferredContentSizeCategory)) return nil;
+    UITableViewHeaderFooterView *header = [table dequeueReusableHeaderFooterViewWithIdentifier:@"Header"] ?: [[UITableViewHeaderFooterView alloc] initWithReuseIdentifier:@"Header"];
+    UIListContentConfiguration *content = [header defaultContentConfiguration];
+    content.text = title;
+    content.textProperties.font = LSFont(UIFontTextStyleHeadline, UIFontWeightSemibold, 26);
+    header.contentConfiguration = content;
+    return header;
 }
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {
     (void)table;

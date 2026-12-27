@@ -1,6 +1,7 @@
 #import "LSScheduleViewController.h"
 #import "LSScheduler.h"
 #import "LSUI.h"
+#import "LSFadingScroll.h"
 
 // Same grouped-list geometry as Settings: 30 pt badges, separators from the text edge.
 static const CGFloat kLSScheduleBadge = 30;
@@ -20,7 +21,7 @@ static NSDate *LSRoundedFuture(NSTimeInterval ahead) {
 }
 static NSDate *LSScheduleNextMinute(NSTimeInterval ahead) {
     NSTimeInterval value = NSDate.date.timeIntervalSinceReferenceDate + ahead;
-    return [NSDate dateWithTimeIntervalSinceReferenceDate:ceil(value / 60.0) * 60.0];
+    return [NSDate dateWithTimeIntervalSinceReferenceDate:floor(value / 60.0) * 60.0]; // "In 15 min" starts in 15, not 16.
 }
 static NSDate *LSScheduleTomorrowAt(NSInteger hour) {
     NSCalendar *calendar = NSCalendar.currentCalendar;
@@ -85,7 +86,15 @@ static NSString *LSScheduleHeadline(NSDate *start, NSDate *end, BOOL active) {
     BOOL stacked = [self shouldStack];
     UILayoutConstraintAxis axis = stacked ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
     UIStackViewAlignment alignment = stacked ? UIStackViewAlignmentLeading : UIStackViewAlignmentCenter;
-    if (self.axis != axis) self.axis = axis;
+    if (self.axis != axis) {
+        self.axis = axis;
+        for (UIView *view in self.arrangedSubviews) {
+            // A label goes on wrapping at the width it had beside the picker: "Start-s".
+            if ([view isKindOfClass:UILabel.class]) ((UILabel *)view).preferredMaxLayoutWidth = stacked ? CGRectGetWidth(self.bounds) : 0;
+            // Under its title it starts where the title does.
+            if ([view isKindOfClass:UIDatePicker.class]) ((UIDatePicker *)view).contentHorizontalAlignment = stacked ? UIControlContentHorizontalAlignmentLeading : UIControlContentHorizontalAlignmentTrailing;
+        }
+    }
     if (self.alignment != alignment) self.alignment = alignment;
     [super layoutSubviews];
 }
@@ -179,6 +188,7 @@ static UIView *LSScheduleBullet(NSString *symbol, NSString *text) {
     icon.translatesAutoresizingMaskIntoConstraints = NO;
     icon.tintColor = UIColor.secondaryLabelColor;
     icon.contentMode = UIViewContentModeCenter;
+    LSCapSymbol(icon);
     icon.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleSubheadline scale:UIImageSymbolScaleMedium];
     icon.isAccessibilityElement = NO;
     [icon.widthAnchor constraintEqualToConstant:24].active = YES;
@@ -198,49 +208,19 @@ static UIButton *LSScheduleChip(NSString *title, NSString *spoken) {
 }
 // Chips scroll sideways instead of wrapping, so large text never pushes them off screen.
 static UIView *LSScheduleChipStrip(NSArray<UIButton *> *chips) {
-    UIStackView *row = LSRow(chips, LSSpaceS);
-    UIScrollView *strip = [[UIScrollView alloc] init];
-    strip.translatesAutoresizingMaskIntoConstraints = NO;
-    strip.showsHorizontalScrollIndicator = NO;
-    [strip addSubview:row];
+    LSChipStrip *strip = [[LSChipStrip alloc] initWithRow:LSRow(chips, LSSpaceS)];
+    // It ends at the card's rim and not at the row's inner edge, where a chip looked cut off.
+    BOOL mirrored = UIApplication.sharedApplication.userInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    strip.contentInset = UIEdgeInsetsMake(0, mirrored ? kLSScheduleInset : 0, 0, mirrored ? 0 : kLSScheduleInset);
+    UIView *holder = [[UIView alloc] init];
+    holder.translatesAutoresizingMaskIntoConstraints = NO;
+    [holder addSubview:strip];
     [NSLayoutConstraint activateConstraints:@[
-        [row.topAnchor constraintEqualToAnchor:strip.contentLayoutGuide.topAnchor],
-        [row.bottomAnchor constraintEqualToAnchor:strip.contentLayoutGuide.bottomAnchor],
-        [row.leadingAnchor constraintEqualToAnchor:strip.contentLayoutGuide.leadingAnchor],
-        [row.trailingAnchor constraintEqualToAnchor:strip.contentLayoutGuide.trailingAnchor],
-        [row.heightAnchor constraintEqualToAnchor:strip.frameLayoutGuide.heightAnchor]]];
-    return strip;
+        [strip.topAnchor constraintEqualToAnchor:holder.topAnchor], [strip.bottomAnchor constraintEqualToAnchor:holder.bottomAnchor],
+        [strip.leadingAnchor constraintEqualToAnchor:holder.leadingAnchor],
+        [strip.trailingAnchor constraintEqualToAnchor:holder.trailingAnchor constant:kLSScheduleInset]]];
+    return holder;
 }
-
-// Soft fade from clear to the page colour behind the pinned action, so content scrolling
-// under it dims instead of colliding with it. With Reduce Transparency it is a solid band.
-@interface LSScheduleFadeView : UIView
-@end
-@implementation LSScheduleFadeView
-+ (Class)layerClass { return CAGradientLayer.class; }
-- (instancetype)initWithFrame:(CGRect)frame {
-    if ((self = [super initWithFrame:frame])) {
-        self.translatesAutoresizingMaskIntoConstraints = NO;
-        self.userInteractionEnabled = NO;
-        self.isAccessibilityElement = NO;
-        [self updateColors];
-        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(updateColors) name:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil];
-    }
-    return self;
-}
-- (void)updateColors {
-    UIColor *page = [UIColor.systemGroupedBackgroundColor resolvedColorWithTraitCollection:self.traitCollection];
-    BOOL solid = LSReduceTransparency();
-    CAGradientLayer *gradient = (CAGradientLayer *)self.layer;
-    gradient.colors = @[(__bridge id)[page colorWithAlphaComponent:solid ? 1 : 0].CGColor, (__bridge id)[page colorWithAlphaComponent:solid ? 1 : 0.9].CGColor, (__bridge id)page.CGColor];
-    gradient.locations = @[@0, @0.5, @1];
-    [self.superview setNeedsLayout]; // The page re-measures how much of the scroll the band covers.
-}
-- (void)traitCollectionDidChange:(UITraitCollection *)previous {
-    [super traitCollectionDidChange:previous];
-    [self updateColors];
-}
-@end
 
 // A countdown under an hour is live: VoiceOver re-reads it while focused.
 static UIAccessibilityTraits LSScheduleSummaryTraits(NSDate *start, BOOL active) {
@@ -251,7 +231,7 @@ static UIAccessibilityTraits LSScheduleSummaryTraits(NSDate *start, BOOL active)
 #pragma mark - Controller
 
 @interface LSScheduleViewController ()
-@property (nonatomic, strong) UIScrollView *scroll;
+@property (nonatomic, strong) LSFadingScrollView *scroll;
 @property (nonatomic, strong) UIStackView *currentSection;
 @property (nonatomic, strong, nullable) LSStatusChip *currentChip;
 @property (nonatomic) NSInteger chipState; // 0 unset, 1 waiting, 2 on
@@ -271,7 +251,6 @@ static UIAccessibilityTraits LSScheduleSummaryTraits(NSDate *start, BOOL active)
 @property (nonatomic, strong) UILabel *errorLabel;
 @property (nonatomic, strong) UIButton *saveButton;
 @property (nonatomic, strong, nullable) UIView *actionBar;
-@property (nonatomic, strong, nullable) UIView *fadeView;
 @property (nonatomic) BOOL actionBarShown;
 @property (nonatomic, strong, nullable) NSTimer *clock;
 @property (nonatomic) NSTimeInterval duration;
@@ -282,12 +261,12 @@ static UIAccessibilityTraits LSScheduleSummaryTraits(NSDate *start, BOOL active)
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"Schedule";
-    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    self.view.backgroundColor = UIColor.clearColor; // LSGlassSheet is behind it.
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(close)];
     self.duration = 3600;
     // Fallback for callers that don't set the flag: the picker words routes "Play the route …".
     if (!self.subjectIsRoute && [self.subject hasPrefix:@"Play the route"]) self.subjectIsRoute = YES;
-    self.scroll = [[UIScrollView alloc] init];
+    self.scroll = [[LSFadingScrollView alloc] init];
     self.scroll.translatesAutoresizingMaskIntoConstraints = NO;
     self.scroll.alwaysBounceVertical = YES;
     [self.view addSubview:self.scroll];
@@ -306,7 +285,7 @@ static UIAccessibilityTraits LSScheduleSummaryTraits(NSDate *start, BOOL active)
     NSLayoutConstraint *emptyHeight = [self.emptyView.heightAnchor constraintEqualToAnchor:frame.heightAnchor constant:-72];
     emptyHeight.priority = UILayoutPriorityDefaultLow;
     [NSLayoutConstraint activateConstraints:@[
-        [self.scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
+        [self.scroll.topAnchor constraintEqualToAnchor:self.view.topAnchor], // On under the bar, which softens it.
         [self.scroll.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor],
         [self.scroll.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor],
         [self.scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
@@ -327,15 +306,12 @@ static UIAccessibilityTraits LSScheduleSummaryTraits(NSDate *start, BOOL active)
 // prominent button is already glass and floats on its own (glass on glass refracts twice);
 // otherwise a frosted capsule rings it and casts the one shadow.
 - (void)buildActionBar {
-    LSScheduleFadeView *fade = [[LSScheduleFadeView alloc] init];
     UIView *bar = self.saveButton;
     if (!LSLiquidGlassAvailable()) {
         LSSetButtonGlow(self.saveButton, NO);
         bar = LSGlassCapsule(self.saveButton, LSSpaceS);
     }
     self.actionBar = bar;
-    self.fadeView = fade;
-    [self.view addSubview:fade];
     [self.view addSubview:bar];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     NSLayoutConstraint *fullWidth = [bar.widthAnchor constraintEqualToAnchor:safe.widthAnchor constant:-40];
@@ -344,15 +320,10 @@ static UIAccessibilityTraits LSScheduleSummaryTraits(NSDate *start, BOOL active)
         [bar.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
         [bar.widthAnchor constraintLessThanOrEqualToConstant:640],
         fullWidth,
-        [bar.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-LSSpaceS],
-        [fade.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [fade.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [fade.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
-        [fade.topAnchor constraintEqualToAnchor:bar.topAnchor constant:-LSSpaceXL]]];
+        [bar.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-LSSpaceS]]];
     // Rises into place on first appearance (see viewDidAppear:); shown at once without motion.
     if (LSMapAnimationsEnabled()) {
         bar.alpha = 0;
-        fade.alpha = 0;
         bar.transform = CGAffineTransformMakeTranslation(0, 16);
     }
 }
@@ -360,11 +331,12 @@ static UIAccessibilityTraits LSScheduleSummaryTraits(NSDate *start, BOOL active)
     [super viewDidLayoutSubviews];
     if (!self.actionBar) return;
     // Lets the last card scroll clear of the pinned action; the safe area is added by UIKit.
-    // Measured from center and bounds so the entrance offset doesn't move the inset, and from
-    // the top of the band when Reduce Transparency makes it solid.
+    // Measured from center and bounds so the entrance offset doesn't move the inset. What scrolls on
+    // fades out above the button, and nothing shows behind it.
     CGFloat barTop = self.actionBar.center.y - CGRectGetHeight(self.actionBar.bounds) / 2;
-    CGFloat clearance = LSReduceTransparency() ? LSSpaceXL : LSSpaceS;
-    CGFloat covered = MAX(0, CGRectGetHeight(self.view.bounds) - self.view.safeAreaInsets.bottom - barTop + clearance);
+    CGFloat covered = MAX(0, CGRectGetHeight(self.view.bounds) - self.view.safeAreaInsets.bottom - barTop + LSSpaceS);
+    CGFloat hidden = CGRectGetHeight(self.view.bounds) - self.actionBar.center.y;
+    if (fabs(self.scroll.fade.covered - hidden) > 0.5) self.scroll.fade = (LSFadeEdges){0, LSSpaceXL + CGRectGetHeight(self.actionBar.bounds) / 2, hidden};
     if (fabs(self.scroll.contentInset.bottom - covered) < 0.5) return;
     UIEdgeInsets inset = self.scroll.contentInset;
     inset.bottom = covered;
@@ -387,10 +359,9 @@ static UIAccessibilityTraits LSScheduleSummaryTraits(NSDate *start, BOOL active)
     if (self.actionBarShown || !self.actionBar) return;
     self.actionBarShown = YES;
     if (self.actionBar.alpha > 0.99) return;
-    UIView *bar = self.actionBar, *fade = self.fadeView;
+    UIView *bar = self.actionBar;
     LSAnimate(^{
         bar.alpha = 1;
-        fade.alpha = 1;
         bar.transform = CGAffineTransformIdentity;
     }, nil);
 }
@@ -651,6 +622,7 @@ static UIAccessibilityTraits LSScheduleSummaryTraits(NSDate *start, BOOL active)
 
     UIImageView *errorIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"exclamationmark.circle.fill"]];
     errorIcon.tintColor = LSErrorColor();
+    LSCapSymbol(errorIcon);
     errorIcon.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleFootnote];
     errorIcon.isAccessibilityElement = NO;
     [errorIcon setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
@@ -685,7 +657,7 @@ static UIAccessibilityTraits LSScheduleSummaryTraits(NSDate *start, BOOL active)
     line.translatesAutoresizingMaskIntoConstraints = NO;
     line.spacing = LSSpaceM;
     line.stacksWhenNarrow = YES;
-    [picker setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [picker setContentCompressionResistancePriority:UILayoutPriorityRequired - 1 forAxis:UILayoutConstraintAxisHorizontal];
     [picker setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     UIStackView *column = LSStack(@[line, LSScheduleChipStrip(chips)], LSSpaceS);
     UIView *content = column;
@@ -709,6 +681,7 @@ static UIAccessibilityTraits LSScheduleSummaryTraits(NSDate *start, BOOL active)
     line.spacing = LSSpaceM;
     UIView *badge = LSIconBadge(symbol, color, kLSScheduleBadge);
     UIStackView *row = LSRow(@[badge, line], LSSpaceM);
+    if (LSScheduleLargeText(self.traitCollection)) row.alignment = UIStackViewAlignmentTop; // Beside the title, with the switch under it.
     LSScheduleToggleRow *wrapper = [[LSScheduleToggleRow alloc] init];
     wrapper.toggle = control;
     [wrapper addTarget:wrapper action:@selector(flip) forControlEvents:UIControlEventTouchUpInside];
@@ -818,6 +791,10 @@ static UIAccessibilityTraits LSScheduleSummaryTraits(NSDate *start, BOOL active)
         [self showError:@"Turn off has to be at least a minute after the start."];
         return;
     }
+    if (end && self.dailySwitch.on && [end timeIntervalSinceDate:start] >= 24 * 3600) {
+        [self showError:@"To repeat every day, turn off within 24 hours of the start."];
+        return;
+    }
     if ([start timeIntervalSinceNow] > kLSScheduleHorizon) {
         [self showError:@"Pick a start within the next year."];
         return;
@@ -827,7 +804,8 @@ static UIAccessibilityTraits LSScheduleSummaryTraits(NSDate *start, BOOL active)
         return;
     }
     LSHapticSuccess();
-    NSString *message = LSScheduler.shared.schedule.summary ?: @"Scheduled.";
+    // Without a schedule left it has started already, or could not.
+    NSString *message = LSScheduler.shared.schedule.summary ?: [LSScheduler.shared takeNotice] ?: (self.subjectIsRoute ? @"Route started." : @"Location applied.");
     [self finish:message];
 }
 

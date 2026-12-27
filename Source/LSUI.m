@@ -42,7 +42,14 @@ UIColor *LSWarningColor(void) {
     // Trail amber, deep enough in light mode for white text (4.9:1).
     LS_PALETTE(LSRGB(0.68, 0.36, 0.0), LSRGB(1.0, 0.70, 0.25), LSRGB(0.55, 0.28, 0.0), LSRGB(1.0, 0.83, 0.50));
 }
-UIColor *LSCardColor(void) { return UIColor.secondarySystemGroupedBackgroundColor; }
+UIColor *LSCardColor(void) {
+    UIColor *system = UIColor.secondarySystemGroupedBackgroundColor;
+    if (LSLiquidGlassAvailable()) return system; // Which makes it translucent.
+    // On a dark blur the system's colour is as dark as the blur, and the cards had no shape.
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
+        return traits.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor colorWithWhite:1 alpha:0.09] : [system resolvedColorWithTraitCollection:traits];
+    }];
+}
 UIColor *LSFillColor(UIColor *color) {
     // The light variants are the deep ones, so resolving as light keeps white content legible.
     UITraitCollection *light = [UITraitCollection traitCollectionWithUserInterfaceStyle:UIUserInterfaceStyleLight];
@@ -143,9 +150,16 @@ UIFont *LSFont(UIFontTextStyle style, UIFontWeight weight, CGFloat maximumPointS
     UIFont *font = [UIFont systemFontOfSize:LSStandardPointSize(style) weight:LSLegibleWeight(weight)];
     return [[UIFontMetrics metricsForTextStyle:style] scaledFontForFont:font maximumPointSize:maximumPointSize];
 }
+// Without a size of its own a label stops growing a little above the titles, which all have one: at the
+// largest text sizes a note was larger than the words it belongs to, four or five letters to a line.
+static CGFloat LSLargestSize(UIFontTextStyle style) {
+    NSDictionary<UIFontTextStyle, NSNumber *> *sizes = @{UIFontTextStyleLargeTitle: @44, UIFontTextStyleTitle1: @40, UIFontTextStyleTitle2: @36, UIFontTextStyleTitle3: @34,
+        UIFontTextStyleHeadline: @32, UIFontTextStyleBody: @32, UIFontTextStyleCallout: @30, UIFontTextStyleSubheadline: @28, UIFontTextStyleFootnote: @26, UIFontTextStyleCaption1: @25};
+    return sizes[style] ? sizes[style].doubleValue : 24;
+}
 UIFont *LSMonospacedFont(UIFontTextStyle style) {
     UIFont *font = [UIFont monospacedSystemFontOfSize:LSStandardPointSize(style) weight:LSLegibleWeight(UIFontWeightRegular)];
-    return [[UIFontMetrics metricsForTextStyle:style] scaledFontForFont:font];
+    return [[UIFontMetrics metricsForTextStyle:style] scaledFontForFont:font maximumPointSize:LSLargestSize(style)]; // As the labels beside it.
 }
 UIFont *LSRoundedFont(UIFontTextStyle style, UIFontWeight weight, CGFloat maximumPointSize) {
     return LSScaledFont(style, LSRoundedSystemFont(LSStandardPointSize(style), weight, NO), maximumPointSize);
@@ -173,10 +187,12 @@ static UIConfigurationTextAttributesTransformer LSFontTransformer(UIFontTextStyl
     };
 }
 
+void LSCapSymbol(UIView *view) { view.maximumContentSizeCategory = UIContentSizeCategoryAccessibilityMedium; }
+
 UILabel *LSLabel(NSString *text, UIFontTextStyle style) {
     UILabel *label = [[UILabel alloc] init];
     label.text = text;
-    label.font = [UIFont preferredFontForTextStyle:style];
+    label.font = LSFont(style, [style isEqualToString:UIFontTextStyleHeadline] ? UIFontWeightSemibold : UIFontWeightRegular, LSLargestSize(style));
     label.adjustsFontForContentSizeCategory = YES;
     label.textColor = UIColor.labelColor;
     label.numberOfLines = 0;
@@ -228,8 +244,22 @@ static CGFloat LSEdgeWidth(UITraitCollection *traits) {
 @property (nonatomic) BOOL lsGlass;
 @property (nonatomic) float lsRestingShadowOpacity;
 @property (nonatomic) float lsDefaultShadowOpacity;
+@property (nonatomic) CGFloat lsReach;
 @end
 @implementation LSPillButton
+- (void)traitCollectionDidChange:(UITraitCollection *)previous {
+    [super traitCollectionDidChange:previous];
+    if ([previous.preferredContentSizeCategory isEqualToString:self.traitCollection.preferredContentSizeCategory] || !self.configuration.image) return;
+    // The symbol was made before the button knew its largest text size, and is only made again for another one.
+    UIButtonConfiguration *config = self.configuration;
+    UIImage *image = config.image;
+    config.image = nil;
+    self.configuration = config;
+    config.image = image;
+    self.configuration = config;
+}
+// Auto Layout places the part inside these insets.
+- (UIEdgeInsets)alignmentRectInsets { return UIEdgeInsetsMake(0, self.lsReach, 0, self.lsReach); }
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGSize size = self.bounds.size;
@@ -277,6 +307,14 @@ void LSSetButtonGlow(UIButton *button, BOOL glow) {
     pill.layer.shadowOpacity = pill.enabled && !pill.lsGlass ? pill.lsRestingShadowOpacity : 0;
 }
 
+void LSSetButtonReach(UIButton *button, CGFloat reach) {
+    if (![button isKindOfClass:LSPillButton.class] || ((LSPillButton *)button).lsReach == reach) return;
+    ((LSPillButton *)button).lsReach = reach;
+    [button invalidateIntrinsicContentSize];
+    [button.superview setNeedsUpdateConstraints];
+    [button.superview setNeedsLayout];
+}
+
 // Keeps the fallback rim legible when Increase Contrast is switched while the button is shown.
 @interface LSIconControlButton : UIButton
 @property (nonatomic) BOOL lsGlass;
@@ -316,6 +354,7 @@ UIButton *LSButton(NSString *title, NSString *symbol, BOOL prominent) {
         config.background = background;
     }
     LSPillButton *button = [LSPillButton buttonWithType:UIButtonTypeSystem];
+    LSCapSymbol(button); // Its title stops at 26, just under that.
     button.lsMaximumCornerRadius = prominent ? 28 : 24;
     button.lsAppliedRadius = glass ? 0 : config.background.cornerRadius;
     button.lsGlass = glass != nil;
@@ -392,11 +431,57 @@ UIButton *LSTransportButton(NSString *symbol, NSString *label, CGFloat diameter,
     button.largeContentTitle = label;
     button.showsLargeContentViewer = YES;
     [button addInteraction:[[UILargeContentViewerInteraction alloc] init]];
-    [NSLayoutConstraint activateConstraints:@[[button.widthAnchor constraintEqualToConstant:diameter],
-                                              [button.heightAnchor constraintEqualToConstant:diameter]]];
+    // Below required: these sit in stacks, which collapse hidden views with required constraints.
+    NSLayoutConstraint *width = [button.widthAnchor constraintEqualToConstant:diameter], *height = [button.heightAnchor constraintEqualToConstant:diameter];
+    width.priority = 999; height.priority = 999;
+    [NSLayoutConstraint activateConstraints:@[width, height]];
     LSAddPressFeedback(button);
     return button;
 }
+void LSRenewTransportButton(UIButton *button) {
+    if (!LSLiquidGlassAvailable()) return;
+    UIColor *color = UIColor.labelColor; // Not read from the button, which a moment ago may have got the stand-in.
+    void (^use)(UIColor *) = ^(UIColor *use) {
+        UIButtonConfiguration *config = button.configuration;
+        config.baseForegroundColor = use;
+        button.configuration = config;
+    };
+    use([color resolvedColorWithTraitCollection:button.traitCollection]);
+    dispatch_async(dispatch_get_main_queue(), ^{ dispatch_async(dispatch_get_main_queue(), ^{ use(color); }); });
+}
+
+@implementation LSSegments {
+    CGFloat _styledWidth;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if (fabs(self.bounds.size.width - _styledWidth) > 0.5) [self restyle];
+}
+- (instancetype)initWithItems:(NSArray *)items {
+    self = [super initWithItems:items];
+    if (!self) return nil;
+    self.translatesAutoresizingMaskIntoConstraints = NO;
+    [self restyle];
+    return self;
+}
+// iOS keeps the titles it drew for the old appearance: black ones stood on dark glass.
+- (void)restyle {
+    UIFont *font = LSFont(UIFontTextStyleSubheadline, UIFontWeightSemibold, 20);
+    // "Streets on foot" on a small phone or in large text: smaller, and not cut off.
+    CGFloat needed = 0, room = self.bounds.size.width;
+    for (NSUInteger index = 0; index < self.numberOfSegments; index++) needed += [[self titleForSegmentAtIndex:index] sizeWithAttributes:@{NSFontAttributeName: font}].width + 18;
+    self.apportionsSegmentWidthsByContent = room > 0 && needed > room * 0.8;
+    if (room > 0 && needed > room) font = [font fontWithSize:MAX(11, floor(font.pointSize * (room - 18 * self.numberOfSegments) / (needed - 18 * self.numberOfSegments) * 2) / 2)];
+    _styledWidth = room;
+    [self setTitleTextAttributes:@{NSFontAttributeName: font,
+                                   NSForegroundColorAttributeName: [UIColor.labelColor resolvedColorWithTraitCollection:self.traitCollection]} forState:UIControlStateNormal];
+}
+- (void)traitCollectionDidChange:(UITraitCollection *)previous {
+    [super traitCollectionDidChange:previous];
+    if ([self.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previous] ||
+        ![previous.preferredContentSizeCategory isEqualToString:self.traitCollection.preferredContentSizeCategory]) [self restyle];
+}
+@end
 
 static char ls_chipSelectedKey, ls_chipCheckKey, ls_chipOriginalImageKey, ls_chipIconColorKey, ls_chipLinesKey;
 void LSSetChipIconColor(UIButton *chip, UIColor *color) {
@@ -438,6 +523,7 @@ UIButton *LSChipButton(NSString *title, NSString *symbol) {
     config.titleTextAttributesTransformer = LSFontTransformer(UIFontTextStyleSubheadline, UIFontWeightSemibold, 28);
     LSStyleChipBackground(config, NO);
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    LSCapSymbol(button);
     button.configuration = config;
     // Idle chips tint their symbol (accent, or LSSetChipIconColor), selected ones go white,
     // disabled ones use system dimming.
@@ -521,6 +607,7 @@ UIButton *LSTextButton(NSString *title, NSString *symbol) {
     config.contentInsets = NSDirectionalEdgeInsetsMake(10, 10, 10, 10);
     config.titleTextAttributesTransformer = LSFontTransformer(UIFontTextStyleSubheadline, UIFontWeightSemibold, 30);
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    LSCapSymbol(button);
     button.configuration = config;
     button.translatesAutoresizingMaskIntoConstraints = NO;
     button.titleLabel.adjustsFontForContentSizeCategory = YES;
@@ -667,6 +754,8 @@ UITextField *LSNumberField(NSString *name) {
     field.spellCheckingType = UITextSpellCheckingTypeNo;
     field.accessibilityLabel = name;
     field.placeholder = name;
+    field.adjustsFontSizeToFitWidth = YES; // "-122.419418" in very large text.
+    field.minimumFontSize = 15;
     UIView *padding = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 14, 44)];
     field.leftView = padding;
     field.leftViewMode = UITextFieldViewModeAlways;
@@ -769,6 +858,24 @@ UIView *LSSectionHeader(NSString *title, UIView *accessory) {
     self.layer.borderColor = high ? [UIColor.opaqueSeparatorColor resolvedColorWithTraitCollection:self.traitCollection].CGColor : nil;
 }
 @end
+void LSRenewCards(UIView *view) {
+    if (!LSLiquidGlassAvailable()) return;
+    // Clear for one frame: set twice within one, nothing changes.
+    void (^nextFrame)(dispatch_block_t) = ^(dispatch_block_t block) {
+        dispatch_async(dispatch_get_main_queue(), ^{ dispatch_async(dispatch_get_main_queue(), block); });
+    };
+    UIColor *color = [view isKindOfClass:LSPanelView.class] ? view.backgroundColor : nil;
+    if (color && CGColorGetAlpha(color.CGColor) > 0) {
+        view.backgroundColor = UIColor.clearColor;
+        nextFrame(^{ view.backgroundColor = color; });
+    }
+    if ([view isKindOfClass:UITableViewCell.class]) {
+        UITableViewCell *cell = (UITableViewCell *)view;
+        cell.backgroundConfiguration = UIBackgroundConfiguration.clearConfiguration;
+        nextFrame(^{ [cell setNeedsUpdateConfiguration]; });
+    }
+    for (UIView *part in view.subviews) LSRenewCards(part);
+}
 UIView *LSInsetPanel(UIView *content) {
     LSPanelView *panel = [[LSPanelView alloc] init];
     panel.translatesAutoresizingMaskIntoConstraints = NO;
@@ -808,6 +915,12 @@ void LSInstallNumberToolbar(UITextField *field, id target, SEL action) {
                       [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:target action:action]];
     field.inputAccessoryView = toolbar;
 }
+// iOS 17 and later: without a keyboard the guide ends at the screen's edge and not above the home
+// indicator, so lists run on under it.
+void LSRunKeyboardGuideToEdge(UIView *container) {
+    UIKeyboardLayoutGuide *guide = container.keyboardLayoutGuide;
+    if ([guide respondsToSelector:NSSelectorFromString(@"setUsesBottomSafeArea:")]) [guide setValue:@NO forKey:@"usesBottomSafeArea"];
+}
 void LSAnchorAboveKeyboard(UIView *content, UIView *container) {
     UIKeyboardLayoutGuide *guide = container.keyboardLayoutGuide;
     // Keep a bottom constraint active from the very first layout, including when
@@ -815,6 +928,7 @@ void LSAnchorAboveKeyboard(UIView *content, UIView *container) {
     // underdetermined on some iOS versions (a scroll view can have zero height).
     // Docked keyboards resize the viewport; a floating keyboard leaves it usable.
     guide.followsUndockedKeyboard = NO;
+    LSRunKeyboardGuideToEdge(container);
     [content.bottomAnchor constraintEqualToAnchor:guide.topAnchor].active = YES;
 }
 void LSSizeTableHeader(UITableView *table, UIView *header) {
@@ -1098,12 +1212,40 @@ UIVisualEffectView *LSGlassView(CGFloat cornerRadius, BOOL interactive) {
     return view;
 }
 
+@interface LSGlassGroundView : UIView
+@property (nonatomic, weak) UIView *lsGlass;
+@end
+@implementation LSGlassGroundView
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    self.layer.cornerRadius = self.lsGlass.layer.cornerRadius;
+}
+@end
+UIView *LSAddGlassGround(UIVisualEffectView *glass, CGFloat alpha) {
+    LSGlassGroundView *ground = [[LSGlassGroundView alloc] init];
+    ground.lsGlass = glass;
+    ground.userInteractionEnabled = NO;
+    ground.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    ground.layer.cornerCurve = kCACornerCurveContinuous;
+    ground.alpha = LSLiquidGlassAvailable() ? alpha : 0;
+    [glass.superview insertSubview:ground belowSubview:glass];
+    if (glass.translatesAutoresizingMaskIntoConstraints) return ground; // Moved by its frame: whoever does moves both.
+    ground.translatesAutoresizingMaskIntoConstraints = NO;
+    [NSLayoutConstraint activateConstraints:@[
+        [ground.topAnchor constraintEqualToAnchor:glass.topAnchor], [ground.bottomAnchor constraintEqualToAnchor:glass.bottomAnchor],
+        [ground.leadingAnchor constraintEqualToAnchor:glass.leadingAnchor], [ground.trailingAnchor constraintEqualToAnchor:glass.trailingAnchor]]];
+    return ground;
+}
+
 // Shadow host for a clipped glass view: the shadow lives outside the clip. A capsule keeps
 // glass and shadow at half its height, so it stays round as Dynamic Type grows the content.
 @interface LSFloatingPanelView : UIView
 @property (nonatomic) CGFloat lsCornerRadius;
 @property (nonatomic) BOOL lsCapsule;
 @property (nonatomic, weak) UIView *lsGlass;
+// Behind the glass, not in it: glass lets what is behind it shine through whatever stands on it, and
+// the names on a map made the words on it hard to read.
+@property (nonatomic, strong) UIView *lsGround;
 @end
 @implementation LSFloatingPanelView
 - (void)layoutSubviews {
@@ -1112,6 +1254,7 @@ UIVisualEffectView *LSGlassView(CGFloat cornerRadius, BOOL interactive) {
     CGFloat radius = self.lsCapsule ? half : MIN(self.lsCornerRadius, half);
     UIView *glass = self.lsGlass;
     if (self.lsCapsule && fabs(glass.layer.cornerRadius - radius) > 0.25) LSSetCornerRadius(glass, radius);
+    self.lsGround.layer.cornerRadius = radius;
     self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:radius].CGPath;
 }
 @end
@@ -1126,12 +1269,22 @@ static UIView *LSFloatingGlass(UIView *content, CGFloat cornerRadius, CGFloat in
     panel.layer.shadowOffset = CGSizeMake(0, 8);
     UIVisualEffectView *glass = LSGlassView(cornerRadius, NO);
     panel.lsGlass = glass;
+    UIView *ground = [[UIView alloc] init];
+    ground.translatesAutoresizingMaskIntoConstraints = NO;
+    ground.userInteractionEnabled = NO;
+    ground.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    ground.layer.cornerCurve = kCACornerCurveContinuous;
+    ground.alpha = LSLiquidGlassAvailable() ? 0.4 : 0; // The blur is legible by itself.
+    panel.lsGround = ground;
+    [panel addSubview:ground];
     [panel addSubview:glass];
     content.translatesAutoresizingMaskIntoConstraints = NO;
     [glass.contentView addSubview:content];
     NSLayoutConstraint *bottom = [content.bottomAnchor constraintEqualToAnchor:glass.contentView.bottomAnchor constant:-inset];
     bottom.priority = 999;
     [NSLayoutConstraint activateConstraints:@[
+        [ground.topAnchor constraintEqualToAnchor:panel.topAnchor], [ground.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor],
+        [ground.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor], [ground.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor],
         [glass.topAnchor constraintEqualToAnchor:panel.topAnchor],
         [glass.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor],
         [glass.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor],
@@ -1145,6 +1298,7 @@ static UIView *LSFloatingGlass(UIView *content, CGFloat cornerRadius, CGFloat in
 }
 UIView *LSGlassPanel(UIView *content, CGFloat cornerRadius, CGFloat inset) { return LSFloatingGlass(content, cornerRadius, inset, NO); }
 UIView *LSGlassCapsule(UIView *content, CGFloat inset) { return LSFloatingGlass(content, 0, inset, YES); }
+void LSSetPanelGround(UIView *panel, CGFloat alpha) { if ([panel isKindOfClass:LSFloatingPanelView.class]) ((LSFloatingPanelView *)panel).lsGround.alpha = alpha; }
 void LSSetPanelGlass(UIView *panel, BOOL shown) {
     static char keptEffect;
     if (![panel isKindOfClass:LSFloatingPanelView.class]) return;
@@ -1154,6 +1308,7 @@ void LSSetPanelGlass(UIView *panel, BOOL shown) {
     glass.effect = shown ? objc_getAssociatedObject(glass, &keptEffect) : nil;
     glass.lsDrawsEdge = shown && !LSLiquidGlassAvailable();
     [glass ls_updateEdge];
+    ((LSFloatingPanelView *)panel).lsGround.hidden = !shown;
     panel.layer.shadowOpacity = !shown ? 0 : (LSLiquidGlassAvailable() ? 0.08 : 0.14);
 }
 
@@ -1399,11 +1554,13 @@ static void LSPresentToast(UIView *host, BOOL bottom, UIView *aboveView, NSStrin
     UIVisualEffectView *glass = LSGlassView(22, NO);
     toast.lsGlass = glass;
     [toast addSubview:glass];
+    LSAddGlassGround(glass, 0.65);
 
     NSString *name = symbol ?: @"info.circle.fill";
     UIColor *tint = LSToastTint(name);
     UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:name]];
     icon.tintColor = tint;
+    LSCapSymbol(icon);
     icon.preferredSymbolConfiguration = [[UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleSubheadline scale:UIImageSymbolScaleLarge]
         configurationByApplyingConfiguration:[UIImageSymbolConfiguration configurationWithHierarchicalColor:tint]];
     icon.isAccessibilityElement = NO;
@@ -1543,6 +1700,45 @@ static NSNumberFormatter *LSCachedFormatter(id key, NSNumberFormatter *(^make)(v
     return formatter;
 }
 
+// Digits of any script as ASCII, with their decimal and list separators. doubleValue reads others as 0.
+NSString *LSPlainDigits(NSString *text) {
+    static const unichar zeros[] = {0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6, 0x0D66, 0x0DE6, 0x0E50, 0x0ED0, 0x0F20, 0x1040, 0xFF10};
+    NSMutableString *result = nil;
+    for (NSUInteger index = 0; index < text.length; index++) {
+        unichar letter = [text characterAtIndex:index], plain = letter;
+        if (letter < 0x0600) continue;
+        if (letter == 0x066B) plain = '.';
+        else if (letter == 0x060C) plain = ',';
+        else for (size_t script = 0; script < sizeof zeros / sizeof *zeros; script++) if (letter >= zeros[script] && letter < zeros[script] + 10) plain = '0' + (letter - zeros[script]);
+        if (plain == letter) continue;
+        if (!result) result = [text mutableCopy];
+        [result replaceCharactersInRange:NSMakeRange(index, 1) withString:[NSString stringWithCharacters:&plain length:1]];
+    }
+    return result ?: text;
+}
+// For amounts, where "1,000" is a thousand if that is how the language writes it. A coordinate never
+// has a grouping separator, so there it stays a decimal comma.
+NSNumber *LSParseQuantity(NSString *text, NSLocale *locale) {
+    NSString *group = [locale objectForKey:NSLocaleGroupingSeparator];
+    NSString *plain = [LSPlainDigits(text ?: @"") stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (group.length) {
+        BOOL space = [group rangeOfCharacterFromSet:NSCharacterSet.whitespaceCharacterSet].location != NSNotFound;
+        NSString *separator = space ? @"[\\s\u00A0\u202F]" : [NSRegularExpression escapedPatternForString:group];
+        NSString *pattern = [NSString stringWithFormat:@"^[+−-]?[1-9][0-9]{0,2}(?:%@[0-9]{3})+(?![0-9])", separator];
+        NSRange grouped = [plain rangeOfString:pattern options:NSRegularExpressionSearch];
+        if (grouped.location == 0) plain = [plain stringByReplacingOccurrencesOfString:separator withString:@"" options:NSRegularExpressionSearch range:grouped];
+    }
+    return LSParseDecimal(plain, locale);
+}
+// MapKit refuses a region that it cannot show, and close to the poles a distance is any number of
+// degrees wide.
+MKCoordinateRegion LSRegionAround(CLLocationCoordinate2D coordinate, CLLocationDistance meters) {
+    coordinate.latitude = MIN(85, MAX(-85, coordinate.latitude));
+    MKCoordinateRegion region = MKCoordinateRegionMakeWithDistance(coordinate, meters, meters);
+    region.span.latitudeDelta = MIN(170, region.span.latitudeDelta);
+    region.span.longitudeDelta = MIN(360, region.span.longitudeDelta);
+    return region;
+}
 NSNumber *LSParseDecimal(NSString *text, NSLocale *locale) {
     NSString *trimmed = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     NSCharacterSet *directionMarks = [NSCharacterSet characterSetWithCharactersInString:@"؜‎‏⁦⁧⁨⁩"];
@@ -1633,6 +1829,7 @@ static BOOL LSParseAnglePair(NSString *text, CLLocationCoordinate2D *coordinate)
 }
 BOOL LSParseCoordinatePair(NSString *text, CLLocationCoordinate2D *coordinate) {
     if (!text.length || text.length > 128) return NO;
+    text = LSPlainDigits(text);
     static NSRegularExpression *spaced, *compact;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -1672,6 +1869,12 @@ NSString *LSCoordinateText(CLLocationCoordinate2D coordinate) {
     // could not be pasted back into the coordinate fields or other apps.
     return [NSString stringWithFormat:@"%.6f, %.6f", coordinate.latitude, coordinate.longitude];
 }
+NSString *LSWholeCoordinateText(CLLocationCoordinate2D coordinate) { return [LSCoordinateText(coordinate) stringByReplacingOccurrencesOfString:@", " withString:@",\u00a0"]; }
+NSString *LSJoinFacts(NSArray<NSString *> *facts) {
+    NSMutableArray<NSString *> *whole = [NSMutableArray arrayWithCapacity:facts.count];
+    for (NSString *fact in facts) [whole addObject:fact.length <= 18 ? [fact stringByReplacingOccurrencesOfString:@" " withString:@"\u00a0"] : fact];
+    return [whole componentsJoinedByString:@" · "];
+}
 NSString *LSRelativeDate(NSDate *date) {
     if (!date) return @"";
     if (fabs(date.timeIntervalSinceNow) < 60) return @"Just now";
@@ -1694,7 +1897,7 @@ NSString *LSTimeLeftText(double seconds, BOOL spoken) {
     });
     NSDateComponentsFormatter *formatter = spoken ? spokenTime : shortTime;
     seconds = MAX(0, seconds);
-    if (seconds < 60) {
+    if (ceil(seconds) < 60) {
         formatter.allowedUnits = NSCalendarUnitSecond;
         return [formatter stringFromTimeInterval:ceil(seconds)] ?: @"—";
     }
@@ -1764,6 +1967,7 @@ UIView *LSEmptyState(NSString *symbol, NSString *title, NSString *message, UIBut
     icon.translatesAutoresizingMaskIntoConstraints = NO;
     icon.tintColor = tint;
     icon.contentMode = UIViewContentModeScaleAspectFit;
+    LSCapSymbol(icon);
     icon.preferredSymbolConfiguration = [[UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleLargeTitle scale:UIImageSymbolScaleMedium]
         configurationByApplyingConfiguration:[UIImageSymbolConfiguration configurationWithHierarchicalColor:tint]];
     icon.isAccessibilityElement = NO;
@@ -1806,6 +2010,7 @@ UIView *LSTipView(NSString *symbol, NSString *title, NSString *message, dispatch
     UIColor *tint = LSAccentTextColor();
     UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbol]];
     icon.tintColor = tint;
+    LSCapSymbol(icon);
     icon.preferredSymbolConfiguration = [[UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleTitle2 scale:UIImageSymbolScaleMedium]
         configurationByApplyingConfiguration:[UIImageSymbolConfiguration configurationWithHierarchicalColor:tint]];
     icon.isAccessibilityElement = NO;
@@ -1957,6 +2162,7 @@ static NSString *LSSymbolForSessionTitle(NSString *title) {
 }
 - (void)ls_updateSymbolSize {
     // Sized from the capped label font, so the symbol never outgrows the text.
+    LSCapSymbol(self.lsSymbolView);
     self.lsSymbolView.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithFont:LSFont(UIFontTextStyleFootnote, UIFontWeightSemibold, 22) scale:UIImageSymbolScaleSmall];
 }
 - (void)ls_updateEdge {
