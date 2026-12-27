@@ -1,5 +1,6 @@
 #import "LSStickView.h"
 #import "LSSteering.h"
+#import "LSStick.h"
 #import "LSUI.h"
 #import "LSUnits.h"
 #import "RouteSimulator.h"
@@ -7,6 +8,8 @@
 static NSString * const kLSStickXKey = @"LSStickX";
 static NSString * const kLSStickYKey = @"LSStickY";
 static const CGFloat kLSPadSize = 148, kLSKnobSize = 60, kLSPanelInset = 10, kLSPanelWidth = kLSPadSize + 2 * kLSPanelInset;
+// With a game controller in use, the panel is this long out of the app's way after the last touch.
+static const NSTimeInterval kLSStickShrinkAfter = 3;
 
 static NSUserDefaults *LSStickDefaults(void) {
     static NSUserDefaults *defaults;
@@ -19,6 +22,10 @@ static NSUserDefaults *LSStickDefaults(void) {
 @interface LSStickPad : UIControl
 @property (nonatomic, strong) UIView *knob;
 @property (nonatomic, strong) CAShapeLayer *rim;
+// The side it is pushed to lights up, the more the further out: a soft light and an arc on the rim.
+@property (nonatomic, strong) CAGradientLayer *glow;
+@property (nonatomic, strong) CAShapeLayer *arc;
+@property (nonatomic) BOOL atRim;
 - (void)showEast:(double)east north:(double)north animated:(BOOL)animated;
 @end
 
@@ -31,6 +38,27 @@ static NSUserDefaults *LSStickDefaults(void) {
     self.rim = [CAShapeLayer layer];
     self.rim.path = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(self.bounds, 1, 1)].CGPath;
     [self.layer addSublayer:self.rim];
+    CALayer *lights = [CALayer layer];
+    lights.frame = self.bounds;
+    CAShapeLayer *inside = [CAShapeLayer layer];
+    inside.path = self.rim.path;
+    lights.mask = inside;
+    [self.layer addSublayer:lights];
+    self.glow = [CAGradientLayer layer];
+    self.glow.type = kCAGradientLayerRadial;
+    self.glow.frame = self.bounds;
+    self.glow.opacity = 0;
+    [lights addSublayer:self.glow];
+    // Drawn at the top and turned to where it goes.
+    self.arc = [CAShapeLayer layer];
+    self.arc.frame = self.bounds;
+    self.arc.path = [UIBezierPath bezierPathWithArcCenter:CGPointMake(kLSPadSize / 2, kLSPadSize / 2) radius:kLSPadSize / 2 - 2.5
+                                               startAngle:-M_PI_2 - 0.62 endAngle:-M_PI_2 + 0.62 clockwise:YES].CGPath;
+    self.arc.fillColor = nil;
+    self.arc.lineCap = kCALineCapRound;
+    self.arc.lineWidth = 3;
+    self.arc.opacity = 0;
+    [self.layer addSublayer:self.arc];
     // Which way is up, as the app's map may be turned.
     CGFloat middle = kLSPadSize / 2;
     NSArray<NSString *> *names = @[@"N", @"E", @"S", @"W"];
@@ -66,11 +94,35 @@ static NSUserDefaults *LSStickDefaults(void) {
     self.rim.fillColor = [[UIColor.labelColor colorWithAlphaComponent:contrast ? 0.12 : 0.06] resolvedColorWithTraitCollection:traits].CGColor;
     self.rim.strokeColor = [(contrast ? UIColor.labelColor : UIColor.separatorColor) resolvedColorWithTraitCollection:traits].CGColor;
     self.rim.lineWidth = contrast ? 2 : 1;
+    // The knob is green while it moves, and so is its light.
+    UIColor *light = [LSSuccessColor() resolvedColorWithTraitCollection:traits];
+    self.arc.strokeColor = light.CGColor;
+    self.glow.colors = @[(id)[light colorWithAlphaComponent:0.55].CGColor, (id)[light colorWithAlphaComponent:0.16].CGColor, (id)[light colorWithAlphaComponent:0].CGColor];
+    self.glow.locations = @[@0, @0.5, @1];
+}
+- (void)lightEast:(double)east north:(double)north animated:(BOOL)animated {
+    double length = MIN(1, hypot(east, north));
+    BOOL full = length >= 0.999;
+    [CATransaction begin];
+    [CATransaction setDisableActions:!animated || !LSMapAnimationsEnabled()];
+    [CATransaction setAnimationDuration:0.25];
+    // Let go, the light fades out where it is.
+    if (length > 0) {
+        CGPoint side = CGPointMake(0.5 + 0.5 * east / length, 0.5 - 0.5 * north / length);
+        self.glow.startPoint = side;
+        self.glow.endPoint = CGPointMake(side.x + 0.62, side.y + 0.62);
+        self.arc.transform = CATransform3DMakeRotation(atan2(east, north), 0, 0, 1);
+    }
+    self.glow.opacity = (float)length;
+    self.arc.opacity = (float)(length * length);
+    self.arc.lineWidth = full ? 5 : 3;
+    [CATransaction commit];
 }
 - (void)traitCollectionDidChange:(UITraitCollection *)previous { [super traitCollectionDidChange:previous]; [self applyColors]; }
 - (void)showEast:(double)east north:(double)north animated:(BOOL)animated {
     CGFloat reach = (kLSPadSize - kLSKnobSize) / 2;
     CGPoint center = CGPointMake(kLSPadSize / 2 + east * reach, kLSPadSize / 2 - north * reach);
+    [self lightEast:east north:north animated:animated];
     if (CGPointEqualToPoint(center, self.knob.center)) return;
     if (animated) LSAnimateBouncy(^{ self.knob.center = center; }, nil);
     else self.knob.center = center;
@@ -84,11 +136,16 @@ static NSUserDefaults *LSStickDefaults(void) {
     [self.knob.layer removeAllAnimations];
     [self showEast:east north:north animated:NO];
     [LSSteering.shared pushEast:east north:north];
+    // Full speed can be felt, so the thumb needs no look.
+    bool out = self.atRim;
+    if (LSStickReachesRim(&out, hypot(LSSteering.shared.east, LSSteering.shared.north))) LSHapticImpact(UIImpactFeedbackStyleRigid);
+    self.atRim = out;
 }
 - (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
     (void)event;
     if (!LSSteering.shared.isReady) return NO;
     LSHapticImpact(UIImpactFeedbackStyleLight);
+    self.atRim = NO;
     [self follow:touch];
     return YES;
 }
@@ -97,8 +154,29 @@ static NSUserDefaults *LSStickDefaults(void) {
 - (void)cancelTrackingWithEvent:(UIEvent *)event { (void)event; [LSSteering.shared letGo]; }
 @end
 
+// Tells about every touch that begins on it.
+@interface LSStickPanel : UIView
+@property (nonatomic, copy, nullable) dispatch_block_t touched;
+@end
+@implementation LSStickPanel
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    if (hit && self.touched) self.touched();
+    return hit;
+}
+@end
+
 @interface LSStickViewController () <UIGestureRecognizerDelegate>
 @property (nonatomic, strong) UIView *panel;
+@property (nonatomic, strong) UIVisualEffectView *glass;
+@property (nonatomic, strong) UIStackView *content;
+// What is left of the panel while a game controller moves the location: the speed.
+@property (nonatomic, strong) UIButton *smallButton;
+@property (nonatomic, copy, nullable) NSString *smallKey;
+@property (nonatomic, copy) NSArray<NSLayoutConstraint *> *wholeLayout;
+@property (nonatomic, copy) NSArray<NSLayoutConstraint *> *smallLayout;
+@property (nonatomic) BOOL small;
+@property (nonatomic) BOOL hasController;
 @property (nonatomic, strong) LSStickPad *pad;
 @property (nonatomic, strong) UIButton *speedButton;
 @property (nonatomic, strong) UIButton *keepButton;
@@ -170,7 +248,12 @@ static UIButton *LSStickButton(Class type, NSString *symbol, NSString *label) {
     UIVisualEffectView *glass = LSGlassView(LSRadiusM, NO);
     glass.translatesAutoresizingMaskIntoConstraints = NO;
     [glass.contentView addSubview:content];
-    UIView *panel = [[UIView alloc] init];
+    [self buildSmallButton];
+    [glass.contentView addSubview:self.smallButton];
+    self.glass = glass;
+    self.content = content;
+    LSStickPanel *panel = [[LSStickPanel alloc] init];
+    panel.touched = ^{ [weakSelf shrinkLater]; };
     [panel addSubview:glass];
     // Moved by its frame, so a layout pass never puts it back.
     panel.translatesAutoresizingMaskIntoConstraints = YES;
@@ -179,8 +262,15 @@ static UIButton *LSStickButton(Class type, NSString *symbol, NSString *label) {
         [glass.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor], [glass.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor],
         [content.topAnchor constraintEqualToAnchor:glass.contentView.topAnchor constant:4],
         [content.leadingAnchor constraintEqualToAnchor:glass.contentView.leadingAnchor constant:kLSPanelInset],
-        [content.trailingAnchor constraintEqualToAnchor:glass.contentView.trailingAnchor constant:-kLSPanelInset],
-        [content.bottomAnchor constraintEqualToAnchor:glass.contentView.bottomAnchor constant:-4]]];
+        [content.widthAnchor constraintEqualToConstant:kLSPadSize],
+        [self.smallButton.topAnchor constraintEqualToAnchor:glass.contentView.topAnchor],
+        [self.smallButton.leadingAnchor constraintEqualToAnchor:glass.contentView.leadingAnchor]]];
+    // Only one of the two sizes the panel; the other stays where it is, clipped and invisible.
+    self.wholeLayout = @[[content.trailingAnchor constraintEqualToAnchor:glass.contentView.trailingAnchor constant:-kLSPanelInset],
+                         [content.bottomAnchor constraintEqualToAnchor:glass.contentView.bottomAnchor constant:-4]];
+    self.smallLayout = @[[self.smallButton.trailingAnchor constraintEqualToAnchor:glass.contentView.trailingAnchor],
+                         [self.smallButton.bottomAnchor constraintEqualToAnchor:glass.contentView.bottomAnchor]];
+    [NSLayoutConstraint activateConstraints:self.wholeLayout];
     if (!LSLiquidGlassAvailable()) {
         panel.layer.shadowColor = UIColor.blackColor.CGColor;
         panel.layer.shadowOpacity = 0.2;
@@ -202,7 +292,9 @@ static UIButton *LSStickButton(Class type, NSString *symbol, NSString *label) {
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
 
 - (void)stickWillAppear {
+    [self setSmall:NO animated:NO];
     [self refresh];
+    [self shrinkLater];
     [self.view setNeedsLayout];
     [self.view layoutIfNeeded];
     self.panel.alpha = 0;
@@ -212,6 +304,72 @@ static UIButton *LSStickButton(Class type, NSString *symbol, NSString *label) {
         self.panel.transform = CGAffineTransformIdentity;
     }, nil);
     if (UIAccessibilityIsVoiceOverRunning()) UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, self.pad);
+}
+
+#pragma mark - Out of the way of a game controller
+
+- (void)buildSmallButton {
+    UIButtonConfiguration *config = UIButtonConfiguration.plainButtonConfiguration;
+    config.baseForegroundColor = UIColor.labelColor;
+    config.imagePadding = 6;
+    config.contentInsets = NSDirectionalEdgeInsetsMake(0, 14, 0, 14);
+    config.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleSubheadline scale:UIImageSymbolScaleMedium];
+    config.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *attributes) {
+        NSMutableDictionary *result = [attributes mutableCopy];
+        result[NSFontAttributeName] = LSNumberFont(UIFontTextStyleSubheadline, UIFontWeightSemibold, 22);
+        return result;
+    };
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    button.configuration = config;
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    button.alpha = 0;
+    button.hidden = YES;
+    button.accessibilityHint = @"Shows the joystick.";
+    [button.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+    [button addTarget:self action:@selector(smallTapped) forControlEvents:UIControlEventTouchUpInside];
+    self.smallButton = button;
+}
+
+- (void)smallTapped {
+    LSHapticSelection();
+    [self setSmall:NO animated:YES];
+    [self shrinkLater];
+}
+
+// Each touch starts the time over. Without a controller the panel stays: it is the joystick.
+- (void)shrinkLater {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(shrink) object:nil];
+    if (self.hasController && !self.small) [self performSelector:@selector(shrink) withObject:nil afterDelay:kLSStickShrinkAfter inModes:@[NSRunLoopCommonModes]];
+}
+
+- (void)shrink {
+    if (!self.hasController || self.small || UIAccessibilityIsVoiceOverRunning()) return;
+    BOOL menu = NO;
+    for (UIView *view in self.view.subviews) menu = menu || [view isKindOfClass:LSMenuCatcher.class];
+    if (menu || self.dragging || self.pad.isTracking) { [self shrinkLater]; return; }
+    [self setSmall:YES animated:YES];
+}
+
+- (void)setSmall:(BOOL)small animated:(BOOL)animated {
+    if (self.small == small) return;
+    self.small = small;
+    [NSLayoutConstraint deactivateConstraints:small ? self.wholeLayout : self.smallLayout];
+    [NSLayoutConstraint activateConstraints:small ? self.smallLayout : self.wholeLayout];
+    self.smallButton.hidden = self.content.hidden = NO;
+    dispatch_block_t change = ^{
+        self.content.alpha = small ? 0 : 1;
+        self.smallButton.alpha = small ? 1 : 0;
+        LSSetCornerRadius(self.glass, small ? 22 : LSRadiusM);
+        [self.view setNeedsLayout];
+        [self.view layoutIfNeeded];
+    };
+    // Hidden once it is out of sight, so it takes no touches and VoiceOver passes it by.
+    dispatch_block_t done = ^{
+        self.content.hidden = self.small;
+        self.smallButton.hidden = !self.small;
+    };
+    if (animated) LSAnimate(change, done);
+    else { change(); done(); }
 }
 
 #pragma mark - What it shows
@@ -255,7 +413,13 @@ static NSString *LSStickSymbol(double kmh) {
         if (over > 0 && width > 0) use([font fontWithSize:floor(font.pointSize * MAX(0.65, (width - over - 1) / width) * 2) / 2]);
         self.speedButton.accessibilityValue = LSSpokenSpeed(kmh);
     }
-    BOOL ready = steering.isReady;
+    BOOL ready = steering.isReady, controller = ready && steering.controllerName != nil;
+    if (controller != self.hasController) {
+        self.hasController = controller;
+        if (!controller) [self setSmall:NO animated:self.view.window != nil];
+        [self shrinkLater];
+    }
+    [self refreshSmallButton];
     if (self.pad.enabled != ready) self.pad.enabled = ready;
     self.pad.knob.backgroundColor = !ready ? UIColor.systemGray3Color : (steering.isMoving ? LSFillColor(LSSuccessColor()) : LSFillColor(LSAccentColor()));
     // A finger on it moves the knob itself.
@@ -291,6 +455,27 @@ static NSString *LSStickSymbol(double kmh) {
     if (!self.pad.accessibilityCustomActions) self.pad.accessibilityCustomActions = [self padActions];
     if (steering.problem && steering.isOpen && !self.announcedReady) LSAnnounce(steering.problem);
     self.announcedReady = steering.problem != nil;
+}
+
+// The speed the controller's shoulder buttons set, with a lock while it goes on by itself.
+- (void)refreshSmallButton {
+    LSSteering *steering = LSSteering.shared;
+    double kmh = steering.speedKmh;
+    NSString *title = LSSpeedText(kmh), *symbol = steering.keepsGoing ? @"lock.fill" : LSStickSymbol(kmh);
+    UIColor *color = steering.isMoving ? LSSuccessColor() : LSAccentTextColor();
+    NSString *key = [NSString stringWithFormat:@"%@|%@|%d", title, symbol, steering.isMoving];
+    if ([key isEqualToString:self.smallKey]) return;
+    self.smallKey = key;
+    UIButtonConfiguration *config = self.smallButton.configuration;
+    BOOL stepped = config.title.length && ![config.title isEqualToString:title];
+    config.title = title;
+    config.image = [UIImage systemImageNamed:symbol];
+    config.imageColorTransformer = ^UIColor *(__unused UIColor *base) { return color; };
+    self.smallButton.configuration = config;
+    self.smallButton.accessibilityLabel = [NSString stringWithFormat:@"Joystick, %@", LSSpokenSpeed(kmh)];
+    if (!self.small) return;
+    [self.view setNeedsLayout];
+    if (stepped) LSBump(self.smallButton);
 }
 
 - (NSArray<UIAccessibilityCustomAction *> *)padActions {
@@ -359,8 +544,9 @@ static NSString *LSStickSymbol(double kmh) {
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    CGSize fit = [self.panel systemLayoutSizeFittingSize:CGSizeMake(kLSPanelWidth, 0) withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
-    self.panel.bounds = CGRectMake(0, 0, kLSPanelWidth, ceil(fit.height));
+    CGSize fit = self.small ? [self.panel systemLayoutSizeFittingSize:UILayoutFittingCompressedSize]
+        : [self.panel systemLayoutSizeFittingSize:CGSizeMake(kLSPanelWidth, 0) withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+    self.panel.bounds = CGRectMake(0, 0, self.small ? ceil(fit.width) : kLSPanelWidth, ceil(fit.height));
     if (self.dragging) return;
     CGRect allowed = [self allowed];
     id x = [LSStickDefaults() objectForKey:kLSStickXKey], y = [LSStickDefaults() objectForKey:kLSStickYKey];

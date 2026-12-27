@@ -17,8 +17,10 @@ static const double kLSLongestTripMinutes = 30 * 24 * 60;
 static const double kLSSlowestPace = 0.25, kLSFastestPace = 10;
 // What a gate or barrier takes to open (#34).
 static const double kLSGateWait = 60;
+// What Undo calls a change of the playback speed.
+static NSString *const kLSSpeedEdit = @"changed the speed";
+static NSString *const kLSStoppedHint = @"Stopped part-way. Resume where it left off, or replay it from the start.";
 
-typedef NS_ENUM(NSInteger, LSRouteTone) { LSRouteToneInfo, LSRouteToneBusy, LSRouteToneSuccess, LSRouteToneError };
 
 // The "path versus speed" tip is shown until the first route is built in this host launch.
 static BOOL ls_routeExplained = NO;
@@ -997,7 +999,7 @@ static void LSSetLegText(UIButton *button, NSString *text, BOOL own) {
 
 // How the leg leaving a place (From or a stop) is travelled, when it differs from the route.
 // Kept on the place, so it moves with a stop that is moved and comes back with an undone removal.
-@interface LSLegChoice : NSObject
+@interface LSLegChoice : NSObject <NSCopying>
 @property (nonatomic) MKDirectionsTransportType transport;   // 0: the route's path.
 @property (nonatomic) double speedKmh;                       // NAN: the route's playback speed.
 // A direct leg drawn on the map: the points between its two places, and where those were. See
@@ -1014,6 +1016,19 @@ static void LSSetLegText(UIButton *button, NSString *text, BOOL own) {
     self = [super init];
     if (self) { _speedKmh = NAN; _wait = NAN; }
     return self;
+}
+- (id)copyWithZone:(NSZone *)zone {
+    LSLegChoice *copy = [[self.class allocWithZone:zone] init];
+    copy.transport = self.transport;
+    copy.speedKmh = self.speedKmh;
+    copy.drawn = self.drawn;
+    copy.drawnEnd = self.drawnEnd;
+    copy.drawnFromAt = self.drawnFromAt;
+    copy.drawnToAt = self.drawnToAt;
+    copy.wait = self.wait;
+    copy.visit = self.visit;
+    copy.visitAt = self.visitAt;
+    return copy;
 }
 @end
 static char ls_legChoiceKey;
@@ -1538,7 +1553,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     [self.mapView addAnnotations:self.routeStops];
     [self addRouteOverlays];
     [self focusMapOnRect:self.routePolyline.boundingMapRect animated:NO];
-    NSString *held = session.resumeOffer ? @"Stopped part-way. Resume where it left off, or replay it from the start." : @"Route retained. Replay it when you’re ready.";
+    NSString *held = session.resumeOffer ? kLSStoppedHint : @"Route retained. Replay it when you’re ready.";
     [self setRouteFeedback:LSRouteSimulator.shared.isSimulating ? @"The applied route keeps moving when you close the picker." : held
                       tone:LSRouteToneInfo];
     [self rebuildStopRows];
@@ -1560,7 +1575,8 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 }
 
 - (void)setRoutePathType:(MKDirectionsTransportType)type {
-    self.profileSegment.selectedSegmentIndex = type == LSTransportTypeDirect ? 2 : (type == MKDirectionsTransportTypeAutomobile ? 1 : 0);
+    self.routePathIndex = type == LSTransportTypeDirect ? 2 : (type == MKDirectionsTransportTypeAutomobile ? 1 : 0);
+    self.profileSegment.selectedSegmentIndex = self.routePathIndex;
 }
 
 // The place a leg leads to.
@@ -1666,6 +1682,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         if (drew) [self rebuildAfterDrawing];
         return;
     }
+    [self willEditRoute:@"changed a leg’s path"];
     [self usePath:type forLeg:leg];
     LSHapticSelection();
     LSAnnounce([NSString stringWithFormat:@"%@: %@.", [self titleForLeg:leg], [self summaryForLeg:leg spoken:YES]]);
@@ -1683,6 +1700,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     if (isfinite(kmh) && (kmh < 1 || kmh > 500)) return;
     BOOL same = isfinite(kmh) ? isfinite(choice.speedKmh) && fabs(choice.speedKmh - kmh) < 0.01 : !isfinite(choice.speedKmh);
     if (same) return;
+    [self willEditRoute:@"changed a leg’s speed"];
     choice.speedKmh = kmh;
     LSHapticSelection();
     [self applyLegSpeedsToDraft];
@@ -1825,6 +1843,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 - (void)straightenLeg:(NSUInteger)leg {
     [self keepDrawing];
     if (![self drawnPointsForLeg:leg]) return;
+    [self willEditRoute:@"made the path straight"];
     [self choiceForLeg:leg].drawn = nil;
     LSHapticSelection();
     [self rebuildAfterDrawing];
@@ -1885,6 +1904,8 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     NSData *before = [self drawnPointsForLeg:leg];
     // Nothing drawn, or nothing changed: the leg keeps the path it had.
     if (points.length ? [points isEqualToData:before] : before == nil) return NO;
+    [self willEditRoute:@"drew the path"];
+    self.routeLineStale = YES;
     LSLegChoice *choice = [self choiceForLeg:leg];
     LSSetDrawing(choice, points, from.coordinate, to.coordinate, to);
     if ([self pathTypeForLeg:leg] != LSTransportTypeDirect) [self usePath:LSTransportTypeDirect forLeg:leg];
@@ -1962,6 +1983,10 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     choice.visitAt = place.coordinate;
 }
 - (double)waitOfPlace:(MKPointAnnotation *)place { return place ? LSLegChoiceOf(place).wait : NAN; }
+- (id)settingsOfPlace:(MKPointAnnotation *)place { return [LSLegChoiceOf(place) copy]; }
+- (void)setSettings:(id)settings ofPlace:(MKPointAnnotation *)place {
+    if (place && [settings isKindOfClass:LSLegChoice.class]) objc_setAssociatedObject(place, &ls_legChoiceKey, settings, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 
 // A pin set down again nearby is still the same garage; elsewhere it is another place. A dragged
 // pin is there already, so this goes by where it was when the visit was set.
@@ -2147,6 +2172,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         LSHapticWarning();
         return;
     }
+    [self willEditRoute:[NSString stringWithFormat:@"added stop %lu", (unsigned long)self.routeStops.count + 1]];
     self.selectionRevision++;
     LSStopAnnotation *stop = [[LSStopAnnotation alloc] init];
     stop.coordinate = coordinate;
@@ -2159,7 +2185,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 
 - (void)moveStop:(LSStopAnnotation *)stop to:(CLLocationCoordinate2D)coordinate name:(NSString *)name {
     if (!CLLocationCoordinate2DIsValid(coordinate) || ![self.routeStops containsObject:stop]) return;
-    [self keepDrawing];
+    [self willEditRoute:[NSString stringWithFormat:@"moved stop %lu", (unsigned long)[self.routeStops indexOfObjectIdenticalTo:stop] + 1]];
     [self place:stop movesTo:coordinate];
     stop.coordinate = coordinate;
     stop.subtitle = name.length ? name : @"Map point";
@@ -2170,6 +2196,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 - (BOOL)moveStopAtIndex:(NSUInteger)index offset:(NSInteger)offset {
     NSInteger target = (NSInteger)index + offset;
     if (index >= self.routeStops.count || target < 0 || target >= (NSInteger)self.routeStops.count) return NO;
+    [self willEditRoute:[NSString stringWithFormat:@"moved stop %lu %@", (unsigned long)index + 1, offset < 0 ? @"earlier" : @"later"]];
     LSStopAnnotation *stop = self.routeStops[index];
     [self.routeStops removeObjectAtIndex:index];
     [self.routeStops insertObject:stop atIndex:(NSUInteger)target];
@@ -2195,66 +2222,29 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 }
 
 // With no stops left there are no leg rows, so the one leg's own path and speed become the
-// route's, where they can be seen and changed. Returns what puts them back, or nil.
-- (nullable dispatch_block_t)foldSingleLeg {
+// route's, where they can be seen and changed.
+- (void)foldSingleLeg {
     LSLegChoice *choice = [self legDepartures].count == 1 ? [self choiceForLeg:0] : nil;
-    if (!choice.transport && !(choice && isfinite(choice.speedKmh))) return nil;
-    MKDirectionsTransportType path = choice.transport, routePath = [self routePathType];
-    double speed = choice.speedKmh, routeSpeed = self.draftSpeedKmh;
-    if (path) [self setRoutePathType:path];
-    if (isfinite(speed)) self.draftSpeedKmh = speed;
+    if (!choice) return;
+    if (choice.transport) [self setRoutePathType:choice.transport];
+    if (isfinite(choice.speedKmh)) self.draftSpeedKmh = choice.speedKmh;
     choice.transport = 0;
     choice.speedKmh = NAN;
-    MKDirectionsTransportType foldedPath = [self routePathType];
-    double foldedSpeed = self.draftSpeedKmh;
-    __weak typeof(self) weakSelf = self;
-    return ^{
-        typeof(self) self = weakSelf;
-        // Something else was chosen since; leave it.
-        if (!self || [self routePathType] != foldedPath || fabs(self.draftSpeedKmh - foldedSpeed) > 0.01) return;
-        [self setRoutePathType:routePath];
-        self.draftSpeedKmh = routeSpeed;
-        choice.transport = path;
-        choice.speedKmh = speed;
-    };
 }
 
 - (void)removeStopAtIndex:(NSUInteger)index {
     if (index >= self.routeStops.count) return;
-    [self keepDrawing];
+    BOOL changesSpeed = self.routeStops.count == 1 && isfinite([self choiceForLeg:0].speedKmh);
+    [self willEditRoute:[NSString stringWithFormat:@"removed stop %lu", (unsigned long)index + 1] scope:changesSpeed ? LSRouteEditSpeed : LSRouteEditPlaces];
     LSStopAnnotation *stop = self.routeStops[index];
     NSString *place = LSPlaceText(stop);
     [self.mapView removeAnnotation:stop];
     [self.routeStops removeObjectAtIndex:index];
-    dispatch_block_t unfold = [self foldSingleLeg];
+    [self foldSingleLeg];
     LSHapticSelection();
     [self stopsChanged];
-    // VoiceOver moves to the toast, which reads the message and offers Undo.
-    __weak typeof(self) weakSelf = self;
-    LSShowActionToast(self.view, [self toastAnchorView], [NSString stringWithFormat:@"Removed stop %lu, %@", (unsigned long)index + 1, place],
-                      @"trash.fill", @"Undo", ^{
-        if (unfold) unfold();
-        [weakSelf restoreStop:stop atIndex:index];
-    });
+    [self offerUndo:[NSString stringWithFormat:@"Removed stop %lu, %@", (unsigned long)index + 1, place] symbol:@"trash.fill"];
 }
-
-- (void)restoreStop:(LSStopAnnotation *)stop atIndex:(NSUInteger)index {
-    if (self.closed || [self.routeStops containsObject:stop]) return;
-    if (self.routeStops.count >= kLSMaximumStops) {
-        [self showMessage:@"A route can have up to 10 stops." symbol:@"exclamationmark.circle.fill"];
-        LSHapticWarning();
-        return;
-    }
-    NSUInteger position = MIN(index, self.routeStops.count);
-    [self.routeStops insertObject:stop atIndex:position];
-    // Route markers are only on the map on the Route tab; the shell adds them back there.
-    if (self.tab == LSPickerTabRoute) [self.mapView addAnnotation:stop];
-    LSHapticSelection();
-    [self stopsChanged];
-    LSAnnounce([NSString stringWithFormat:@"Stop %lu restored", (unsigned long)position + 1]);
-    [self focusStopAtIndex:position];
-}
-
 
 - (void)removeStopTapped:(UIButton *)sender {
     if (sender.tag >= 0) [self removeStopAtIndex:(NSUInteger)sender.tag];
@@ -2334,6 +2324,10 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 }
 
 - (void)assignEndpoint:(LSEndpoint)endpoint coordinate:(CLLocationCoordinate2D)coordinate name:(NSString *)name {
+    if (endpoint != LSEndpointStop && CLLocationCoordinate2DIsValid(coordinate)) {
+        BOOL from = endpoint == LSEndpointFrom, moved = from ? self.startPin != nil : self.endPin != nil;
+        [self willEditRoute:[NSString stringWithFormat:@"%@ %@", moved ? @"moved" : @"set", from ? @"From" : @"To"]];
+    }
     [self assignEndpoint:endpoint coordinate:coordinate name:name build:YES];
 }
 
@@ -2366,7 +2360,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 // Reverses the whole trip: To becomes From and the stops run backwards.
 - (void)swapEndpoints {
     if (!self.startPin || !self.endPin) return;
-    [self keepDrawing];
+    [self willEditRoute:@"reversed the route"];
     CLLocationCoordinate2D from = self.startPin.coordinate, to = self.endPin.coordinate;
     NSString *fromName = self.startPin.subtitle ?: @"Map point", *toName = self.endPin.subtitle ?: @"Map point";
     LSHapticSelection();
@@ -2503,6 +2497,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     self.routePolyline = nil;
     self.routeCasing = nil;
     self.fetchedRoute = nil;
+    self.routeLineStale = NO;
     self.draftRecordedPace = NO;
     self.routeDraftChanged = YES;
     [self setRouteFeedback:nil tone:LSRouteToneInfo];
@@ -2515,6 +2510,8 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     double speed = drawing ? drawing.speedKmh : NAN;
     [self keepDrawing];
     if (followed) { drawing.transport = 0; drawing.speedKmh = speed; }
+    [self willEditRoute:@"changed the path"];
+    self.routePathIndex = self.profileSegment.selectedSegmentIndex;
     BOOL shouldRefetch = self.startPin && self.endPin;
     LSHapticSelection();
     // A leg set to the path the whole route now takes simply follows the route again.
@@ -2536,7 +2533,8 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         [self setLeg:(NSUInteger)failed pathType:type == MKDirectionsTransportTypeAutomobile ? MKDirectionsTransportTypeWalking : MKDirectionsTransportTypeAutomobile];
         return;
     }
-    [self setRoutePathType:[self routePathType] == MKDirectionsTransportTypeAutomobile ? MKDirectionsTransportTypeWalking : MKDirectionsTransportTypeAutomobile];
+    // As a tap on the segments would.
+    self.profileSegment.selectedSegmentIndex = [self routePathType] == MKDirectionsTransportTypeAutomobile ? 0 : 1;
     [self profileChanged];
 }
 
@@ -3168,6 +3166,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     if (index == NSNotFound || (isfinite(seconds) && (seconds < 0 || seconds > 3600))) return;
     LSLegChoice *choice = LSLegChoiceOf(stop);
     if (isfinite(seconds) ? isfinite(choice.wait) && fabs(choice.wait - seconds) < 0.01 : !isfinite(choice.wait)) return;
+    [self willEditRoute:[NSString stringWithFormat:@"changed the wait at stop %lu", (unsigned long)index + 1]];
     choice.wait = seconds;
     LSHapticSelection();
     [self applyWaitsToDraft];
@@ -3342,6 +3341,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
             LSHapticWarning();
             return;
         }
+        [self willEditRoute:kLSSpeedEdit scope:LSRouteEditSpeed];
         self.draftPaceMultiplier = multiplier;
         NSString *message = [NSString stringWithFormat:@"Recorded pace ×%@ to finish in %@.", LSFormatDecimal(multiplier, 2), LSDuration(seconds)];
         [self setRouteFeedback:message tone:LSRouteToneSuccess];
@@ -3364,6 +3364,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
         LSHapticWarning();
         return;
     }
+    [self willEditRoute:kLSSpeedEdit scope:LSRouteEditSpeed];
     self.draftSpeedKmh = round(kmh * 10) / 10;
     self.draftRecordedPace = NO;
     LSHapticSelection();
@@ -3681,6 +3682,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     while (points.count > kLSMaximumStops + (needsFrom ? 1 : 2)) { [points removeObjectAtIndex:points.count - 2]; dropped++; }
     self.tab = LSPickerTabRoute;
     [self updateWorkspace];
+    [self willEditRoute:@"imported a route from a link" scope:LSRouteEditSpeed];
     [self clearRouteDraft];
     NSString *mode = link.mode;
     BOOL drives = [mode isEqualToString:@"driving"] || [mode isEqualToString:@"transit"];
@@ -3760,6 +3762,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     MKDirectionsTransportType transport = route.transportType;
     self.tab = LSPickerTabRoute;
     [self updateWorkspace];
+    [self willEditRoute:@"imported a route from a file" scope:LSRouteEditSpeed];
     [self clearRouteDraft];
     self.startPin = [[LSStartAnnotation alloc] init];
     self.startPin.coordinate = route.coordinates[0];
@@ -4044,6 +4047,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 - (void)speedChipTapped:(UIButton *)chip {
     if (chip == self.recordedChip) {
         LSHapticSelection();
+        if (!self.draftRecordedPace) [self willEditRoute:kLSSpeedEdit scope:LSRouteEditSpeed];
         self.draftRecordedPace = YES;
         [self optionsChanged:@"Playing at the recorded pace."];
         return;
@@ -4051,6 +4055,8 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
     LSTransportMode mode = (LSTransportMode)chip.tag;
     if (mode == LSTransportModeCustom) { [self enterCustomSpeed]; return; }
     LSHapticSelection();
+    BOOL overLimit = mode == LSTransportModeDriving && fabs([self limitFactor] - 1) > 0.001;
+    if (self.draftRecordedPace || overLimit || fabs(self.draftSpeedKmh - LSPresetSpeedKmh(mode)) > 0.01) [self willEditRoute:kLSSpeedEdit scope:LSRouteEditSpeed];
     // Nobody runs at one exact speed. Until a variation is chosen, Jog and Run bring a small one.
     BOOL varies = (mode == LSTransportModeJogging || mode == LSTransportModeRunning) && !PersistenceManager.shared.speedVariationWasChosen;
     if (varies) PersistenceManager.shared.speedVariation = 2;
@@ -4074,7 +4080,10 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 - (void)enterCustomSpeed {
     __weak typeof(self) weakSelf = self;
     [self askForSpeed:@"Custom playback speed" help:[NSString stringWithFormat:@"Enter a speed from %@. The path stays the same.", LSSpeedRangeText()]
-                label:@"Speed" current:self.draftSpeedKmh save:^(double kmh) { [weakSelf setPlaybackSpeed:kmh]; }];
+                label:@"Speed" current:self.draftSpeedKmh save:^(double kmh) {
+        [weakSelf willEditRoute:kLSSpeedEdit scope:LSRouteEditSpeed];
+        [weakSelf setPlaybackSpeed:kmh];
+    }];
 }
 
 #pragma mark - Playback
@@ -4440,8 +4449,32 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 - (void)resumeStoppedRoute {
     LSResumeOffer *offer = LSSessionController.shared.resumeOffer;
     if (!offer || self.closed) { [self updateResumeButton]; return; }
-    if ([LSSessionController.shared resumeRoute]) {
+    [self routeResumed:[LSSessionController.shared resumeRoute] offer:offer];
+}
+
+- (void)resumeRouteOffer:(LSResumeOffer *)offer {
+    [self routeResumed:[LSSessionController.shared resumeOffer:offer] offer:offer];
+}
+
+- (void)keepRouteOffer:(LSResumeOffer *)offer {
+    [LSSessionController.shared keepOffer:offer];
+    // The planner may have the same route with the names of its places by now.
+    if (!self.routeDraftChanged && [self.fetchedRoute hasSamePathAs:offer.route]) self.fetchedRoute = offer.route;
+    [self refreshSession];
+    [self routeStoppedPartWay];
+}
+
+// The card said how the route set off or went on.
+- (void)routeStoppedPartWay {
+    LSResumeOffer *offer = LSSessionController.shared.resumeOffer;
+    if (offer && self.fetchedRoute == offer.route && !self.routeDraftChanged) [self setRouteFeedback:kLSStoppedHint tone:LSRouteToneInfo];
+    [self updateRouteUI];
+}
+
+- (void)routeResumed:(BOOL)resumed offer:(LSResumeOffer *)offer {
+    if (resumed) {
         // The planner shows this route, so it is the one playing again.
+        if (!self.routeDraftChanged && [self.fetchedRoute hasSamePathAs:offer.route]) self.fetchedRoute = offer.route;
         if (self.fetchedRoute == offer.route) self.routeDraftChanged = NO;
         [self setRouteFeedback:@"Route resumed where it stopped." tone:LSRouteToneSuccess];
         LSHapticApplied();
@@ -4539,6 +4572,7 @@ static LSRoute *LSRouteFromTrackFile(NSURL *url, LSTrack **trackOut, NSString **
 - (void)loadSavedRoute:(LSRouteArchive *)archive start:(BOOL)start {
     if (![archive isKindOfClass:LSRouteArchive.class] || archive.places.count < 2 || self.closed) return;
     [self showTab:LSPickerTabRoute animated:YES];
+    [self willEditRoute:[NSString stringWithFormat:@"loaded “%@”", archive.name] scope:LSRouteEditEverything];
     [self clearRouteDraft];
     NSArray<LSArchivedPlace *> *places = archive.places;
     LSArchivedPlace *first = places.firstObject, *last = places.lastObject;

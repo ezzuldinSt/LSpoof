@@ -320,6 +320,15 @@ static void TestStick(void) {
     x = 0.55; y = 0;
     LSStickShape(&x, &y);
     CHECK(NEAR(x, 0.5, 1e-9), "half in between (%.3f)", x);
+    bool rim = false;
+    CHECK(!LSStickReachesRim(&rim, 0.5) && LSStickReachesRim(&rim, 1) && !LSStickReachesRim(&rim, 1), "the rim is reached once");
+    CHECK(!LSStickReachesRim(&rim, 0.95) && !LSStickReachesRim(&rim, 1), "a trembling thumb does not reach it again");
+    CHECK(!LSStickReachesRim(&rim, 0.8) && LSStickReachesRim(&rim, 1), "coming back a little and out again does");
+    CHECK(!LSStickReachesRim(&rim, 0) && !LSStickReachesRim(&rim, NAN) && !rim, "let go, it starts over");
+    rim = false;
+    x = 0; y = 0.97;
+    LSStickShape(&x, &y);
+    CHECK(LSStickReachesRim(&rim, hypot(x, y)), "a real stick that stops short of its rim gets there too");
     CHECK(!strcmp(LSStickDirection(350), "north") && !strcmp(LSStickDirection(46), "north-east") && !strcmp(LSStickDirection(-90), "west") && !strcmp(LSStickDirection(NAN), "north"), "directions by name");
 }
 

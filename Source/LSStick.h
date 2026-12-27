@@ -26,6 +26,9 @@ double LSStickSpeed(const LSStickState *state);
 // Takes the slack out of a stick: nothing near its middle, all of it a little before its rim, and
 // never longer than 1.
 void LSStickShape(double *x, double *y);
+// Whether a stick at this length (0 to 1, after LSStickShape) has just come all the way out. *out
+// remembers it: a thumb trembling at the rim gets there once, until it has come back a little.
+bool LSStickReachesRim(bool *out, double length);
 // "north", "north-east" and so on.
 const char *LSStickDirection(double heading);
 

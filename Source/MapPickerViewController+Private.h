@@ -11,6 +11,7 @@ NS_ASSUME_NONNULL_BEGIN
 typedef NS_ENUM(NSInteger, LSPickerTab) { LSPickerTabLocation, LSPickerTabRoute, LSPickerTabSaved };
 // Matches the order of the "Map taps" segments.
 typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpointTo };
+typedef NS_ENUM(NSInteger, LSRouteTone) { LSRouteToneInfo, LSRouteToneBusy, LSRouteToneSuccess, LSRouteToneError };
 @interface LSStartAnnotation : MKPointAnnotation @end
 @interface LSDestinationAnnotation : MKPointAnnotation @end
 @interface LSStopAnnotation : MKPointAnnotation @end
@@ -18,6 +19,8 @@ typedef NS_ENUM(NSInteger, LSEndpoint) { LSEndpointFrom, LSEndpointStop, LSEndpo
 @interface LSRealAnnotation : MKPointAnnotation @end
 // A place's name, or its coordinates while it has none.
 FOUNDATION_EXPORT NSString *LSPlaceText(id<MKAnnotation> place);
+// An icon with a 44 pt target and no background of its own, for a glass panel over the map.
+FOUNDATION_EXPORT UIButton *LSPlainIconButton(NSString *symbol, NSString *label, UIColor *tint, UIColor * _Nullable fill);
 
 @interface MapPickerViewController () <UITableViewDataSource, UITableViewDelegate, UIDocumentPickerDelegate>
 @property (nonatomic) LSPickerTab tab;
@@ -177,6 +180,10 @@ FOUNDATION_EXPORT NSString *LSPlaceText(id<MKAnnotation> place);
 // that replaces what is applied).
 - (void)loadSavedRoute:(LSRouteArchive *)route start:(BOOL)start;
 - (void)resumeStoppedRoute;
+// A route from before Turn off comes back: playing on, or held where it was stopped.
+- (void)resumeRouteOffer:(LSResumeOffer *)offer;
+- (void)keepRouteOffer:(LSResumeOffer *)offer;
+- (void)routeStoppedPartWay;
 - (void)updateResumeButton;
 // The name prompt Save route and Rename share; save gets a valid name and says if it was kept.
 - (void)promptRouteName:(NSString *)name title:(NSString *)title button:(NSString *)button save:(BOOL (^)(NSString *name))save;
@@ -201,7 +208,38 @@ FOUNDATION_EXPORT NSString *LSPlaceText(id<MKAnnotation> place);
 - (void)finishDrawing;
 // Puts the line being drawn on a new map view.
 - (void)refreshDrawing;
+- (void)undoDrawnPoint;
 - (nullable MKOverlayRenderer *)drawRendererForOverlay:(id<MKOverlay>)overlay;
+@end
+
+// What Undo puts back besides the places, their legs and the path: not the speed, which may have been
+// changed since on the floating button, unless the edit itself changed it.
+typedef NS_ENUM(NSInteger, LSRouteEditScope) { LSRouteEditPlaces, LSRouteEditSpeed, LSRouteEditEverything };
+// Undo for every edit of the planner (MapPickerViewController+Undo.m).
+@interface MapPickerViewController (LSRouteUndo)
+// Call before changing the draft, with what is about to happen in the past tense: "moved From".
+- (void)willEditRoute:(NSString *)what;
+- (void)willEditRoute:(NSString *)what scope:(LSRouteEditScope)scope;
+- (void)undoRouteEdit;
+- (BOOL)canUndoRouteEdit;
+- (void)updateUndoButton;
+// A message that offers to take back the latest edit.
+- (void)offerUndo:(NSString *)message symbol:(NSString *)symbol;
+@end
+@class LSRouteEdit;
+@interface MapPickerViewController () // Undo
+@property (nonatomic, strong, nullable) NSMutableArray<LSRouteEdit *> *routeEdits;
+@property (nonatomic, weak, nullable) LSRouteEdit *undoToastEdit;
+@property (nonatomic, strong, nullable) UIView *undoPanel;
+@property (nonatomic, strong, nullable) UIButton *undoButton;
+@property (nonatomic) BOOL undoShown;
+// The pin being dragged and where it came from.
+@property (nonatomic, strong, nullable) MKPointAnnotation *routeDragPin;
+@property (nonatomic) CLLocationCoordinate2D routeDragFrom;
+// The path in effect. While the segments report a tap they already show the new one.
+@property (nonatomic) NSInteger routePathIndex;
+// A drawing was kept that the built route does not have yet.
+@property (nonatomic) BOOL routeLineStale;
 @end
 
 // Recording where the phone really goes (#34; MapPickerViewController+Record.m).
@@ -375,6 +413,20 @@ FOUNDATION_EXPORT NSURL * _Nullable LSWriteTrackFile(NSData *trackPoints, NSStri
 - (double)waitOfPlace:(nullable MKPointAnnotation *)place;
 - (void)rebuildAfterVisitChange;
 - (BOOL)isPlayingDraft;
+// A copy of what a place carries besides its pin: how the leg from it is travelled and what was drawn
+// for it, its wait, and what kind of place it is.
+- (id)settingsOfPlace:(MKPointAnnotation *)place;
+- (void)setSettings:(id)settings ofPlace:(MKPointAnnotation *)place;
+@end
+// Parts of the planner that Undo puts back (MapPickerViewController+Route.m).
+@interface MapPickerViewController (LSRouteParts)
+- (void)setRouteFeedback:(nullable NSString *)text tone:(LSRouteTone)tone;
+- (void)adoptSettingsOfOptions:(LSPlaybackOptions *)options roads:(BOOL)roads;
+- (void)applyLegSpeedsToDraft;
+- (void)applyWaitsToDraft;
+- (void)showDraftRoute:(LSRoute *)route;
+- (void)renumberStops;
+- (void)rebuildStopRows;
 @end
 @interface MapPickerViewController () // Type of place
 @property (nonatomic, strong) UIButton *fromVisitButton;

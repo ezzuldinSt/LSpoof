@@ -148,12 +148,13 @@ static NSString *LSTurnName(BOOL clockwise) { return clockwise ? @"Clockwise" : 
     if (![self hasPlace:place] || self.closed) return;
     LSPlaceVisit *before = [self visitOfPlace:place];
     if (before == visit || (before && visit && before.kind == visit.kind && before.floors == visit.floors && before.isClockwise == visit.isClockwise)) return;
+    NSString *name = place == self.startPin ? @"From" : (place == self.endPin ? @"To" : [NSString stringWithFormat:@"Stop %lu", (unsigned long)[self.routeStops indexOfObject:(LSStopAnnotation *)place] + 1]);
+    [self willEditRoute:[NSString stringWithFormat:@"changed what %@ is", [name hasPrefix:@"Stop"] ? name.lowercaseString : name]];
     [self storeVisit:[visit visitWithShapeOf:before] ofPlace:place];
     LSHapticSelection();
     // The path goes on into the garage or around the building, so the route is put together again;
     // its streets are known already.
     [self rebuildAfterVisitChange];
-    NSString *name = place == self.startPin ? @"From" : (place == self.endPin ? @"To" : [NSString stringWithFormat:@"Stop %lu", (unsigned long)[self.routeStops indexOfObject:(LSStopAnnotation *)place] + 1]);
     LSAnnounce([NSString stringWithFormat:@"%@ is %@ now.", name, [self visitCaptionOfPlace:place] ?: @"an ordinary place"]);
     [self lookUpVisitOfPlace:place];
 }

@@ -16,6 +16,13 @@ void LSStickShape(double *x, double *y) {
     *y *= wanted / length;
 }
 
+bool LSStickReachesRim(bool *out, double length) {
+    if (length < 0.9 || !isfinite(length)) *out = false;
+    if (!(length >= 0.999) || *out) return false;
+    *out = true;
+    return true;
+}
+
 void LSStickStep(LSStickState *state, const LSStickParams *params, double x, double y, double dt) {
     if (!state || !params || !(dt > 0.0) || !isfinite(dt)) return;
     dt = fmin(dt, 1.0);

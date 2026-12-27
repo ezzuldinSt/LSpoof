@@ -191,6 +191,7 @@ static LSSettingsReflowStack *LSSettingsFlow(NSArray<UIView *> *views, CGFloat s
 @interface LSSettingsWanderPreview : UIView
 // Called while the ring is dragged, with the radius under the finger in meters.
 @property (nonatomic, copy, nullable) void (^dragged)(double meters);
+@property (nonatomic, copy, nullable) dispatch_block_t released;
 - (void)setRadius:(double)radius animated:(BOOL)animated;
 @end
 @implementation LSSettingsWanderPreview {
@@ -278,6 +279,7 @@ static LSSettingsReflowStack *LSSettingsFlow(NSArray<UIView *> *views, CGFloat s
     } else if (_dragging) {
         _dragging = NO;
         [self setGrabbed:NO];
+        if (self.released) self.released();
     }
 }
 - (CGPoint)knobPosition {
@@ -525,9 +527,21 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
 
 #pragma mark - Controller
 
-@interface LSSettingsViewController () <UITextFieldDelegate, UIAdaptivePresentationControllerDelegate, UIDocumentPickerDelegate>
-@property (nonatomic, strong) LSSettings *original;
-@property (nonatomic, strong) LSSettings *draft;
+// One change, as Undo needs it: the setting (an LSSettings key) and what it was before.
+@interface LSSettingsStep : NSObject
+@property (nonatomic, copy) NSString *key;
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic, strong) NSNumber *before;
+@property (nonatomic, weak) UIView *control;
+// The remembered spot that turning Remember off forgot.
+@property (nonatomic) CLLocationCoordinate2D forgotten;
+@end
+@implementation LSSettingsStep
+@end
+
+@interface LSSettingsViewController () <UITextFieldDelegate, UIDocumentPickerDelegate>
+@property (nonatomic, strong) NSMutableArray<LSSettingsStep *> *steps;
+@property (nonatomic, strong) UIBarButtonItem *undoItem;
 @property (nonatomic, strong) UIScrollView *scroll;
 @property (nonatomic, strong) UITextField *altitudeField, *courseField, *radiusField;
 @property (nonatomic, strong) UIStackView *altitudeErrorRow, *courseErrorRow, *radiusErrorRow;
@@ -543,10 +557,6 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
 @property (nonatomic, strong) UILabel *unitsDetail;
 @property (nonatomic, strong) UISwitch *fluctuationSwitch, *rememberSwitch, *realSwitch, *openerSwitch, *backgroundSwitch;
 @property (nonatomic, strong) LSSettingsActionRow *clipboardRestoreRow;
-@property (nonatomic, strong) UILabel *editedLabel;
-@property (nonatomic, strong) UIView *titleStack;
-@property (nonatomic) BOOL edited;
-@property (nonatomic) BOOL saving;
 @property (nonatomic) CGSize previousScrollSize;
 @end
 
@@ -555,14 +565,9 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
     [super viewDidLoad];
     self.title = @"Settings";
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
-    self.original = LSSettings.storedSettings;
-    self.draft = [self.original copy];
-    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel target:self action:@selector(cancel)];
-    UIBarButtonItem *save = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemSave target:self action:@selector(save)];
-    save.style = UIBarButtonItemStyleDone;
-    save.enabled = NO;
-    self.navigationItem.rightBarButtonItem = save;
-    [self buildTitleView];
+    self.steps = [NSMutableArray array];
+    self.undoItem = [[UIBarButtonItem alloc] initWithTitle:@"Undo" style:UIBarButtonItemStylePlain target:self action:@selector(undo)];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(close)];
     [self buildControls];
 
     self.scroll = [[UIScrollView alloc] init];
@@ -590,28 +595,9 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
     LSAnchorAboveKeyboard(self.scroll, self.view);
     [self updateLiveDetailsAnimated:NO];
     [self syncSliderToField];
-    [self updateEditedState];
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(updateClipboardButton) name:UIPasteboardChangedNotification object:nil];
     [center addObserver:self selector:@selector(updateClipboardButton) name:UIApplicationDidBecomeActiveNotification object:nil];
-}
-- (void)buildTitleView {
-    UILabel *title = LSLabel(@"Settings", UIFontTextStyleHeadline);
-    title.font = LSFont(UIFontTextStyleHeadline, UIFontWeightSemibold, 20);
-    title.numberOfLines = 1;
-    title.textAlignment = NSTextAlignmentCenter;
-    self.editedLabel = LSLabel(@"Unsaved changes", UIFontTextStyleCaption1);
-    self.editedLabel.font = LSFont(UIFontTextStyleCaption1, UIFontWeightMedium, 14);
-    self.editedLabel.textColor = UIColor.secondaryLabelColor;
-    self.editedLabel.numberOfLines = 1;
-    self.editedLabel.hidden = YES;
-    UIStackView *stack = LSStack(@[title, self.editedLabel], 0);
-    stack.alignment = UIStackViewAlignmentCenter;
-    stack.isAccessibilityElement = YES;
-    stack.accessibilityTraits = UIAccessibilityTraitHeader;
-    stack.accessibilityLabel = @"Settings";
-    self.titleStack = stack;
-    self.navigationItem.titleView = stack;
 }
 - (void)buildControls {
     self.altitudeField = LSNumberField(@"Altitude in meters");
@@ -628,7 +614,7 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
     self.courseField.returnKeyType = UIReturnKeyNext;
     self.radiusField.returnKeyType = UIReturnKeyDone;
     for (UITextField *field in @[self.altitudeField, self.courseField, self.radiusField]) {
-        field.text = [self initialTextForField:field];
+        field.text = [self storedTextForField:field];
         field.delegate = self;
         field.accessibilityHint = [self hintForField:field];
         [field addTarget:self action:@selector(fieldEdited:) forControlEvents:UIControlEventEditingChanged];
@@ -648,15 +634,16 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
     self.realSwitch = [[UISwitch alloc] init];
     self.openerSwitch = [[UISwitch alloc] init];
     self.backgroundSwitch = [[UISwitch alloc] init];
-    self.fluctuationSwitch.on = self.original.fluctuationEnabled;
-    self.rememberSwitch.on = self.original.rememberLocation;
-    self.realSwitch.on = self.original.showRealLocation;
-    self.openerSwitch.on = self.original.showFloatingButton;
-    self.backgroundSwitch.on = self.original.continueInBackground;
+    LSSettings *stored = LSSettings.storedSettings;
+    self.fluctuationSwitch.on = stored.fluctuationEnabled;
+    self.rememberSwitch.on = stored.rememberLocation;
+    self.realSwitch.on = stored.showRealLocation;
+    self.openerSwitch.on = stored.showFloatingButton;
+    self.backgroundSwitch.on = stored.continueInBackground;
     // In the order of LSUnitPreference.
     self.unitsSegment = [[UISegmentedControl alloc] initWithItems:@[@"Automatic", @"km", @"Miles"]];
     self.unitsSegment.translatesAutoresizingMaskIntoConstraints = NO;
-    self.unitsSegment.selectedSegmentIndex = self.original.units;
+    self.unitsSegment.selectedSegmentIndex = stored.units;
     self.unitsSegment.accessibilityLabel = @"Units";
     [self.unitsSegment setTitleTextAttributes:@{NSFontAttributeName: LSFont(UIFontTextStyleSubheadline, UIFontWeightSemibold, 20)} forState:UIControlStateNormal];
     [self.unitsSegment.heightAnchor constraintGreaterThanOrEqualToConstant:36].active = YES;
@@ -664,10 +651,20 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
     self.unitsDetail = LSSettingsDetail(@"");
     [self updateUnitsDetail];
 }
-- (NSString *)initialTextForField:(UITextField *)field {
-    if (field == self.altitudeField) return LSFormatDecimal(self.original.altitude, 2);
-    if (field == self.courseField) return LSFormatDecimal(self.original.course, 1);
-    return LSFormatDecimal(self.original.fluctuationRadius, 1);
+// What a field shows for its stored value. A typed one keeps up to six decimals.
+- (NSString *)storedTextForField:(UITextField *)field {
+    LSSettings *stored = LSSettings.storedSettings;
+    if (field == self.altitudeField) return LSFormatDecimal(stored.altitude, 2);
+    if (field == self.courseField) return LSFormatDecimal(stored.course, 1);
+    return LSFormatDecimal(stored.fluctuationRadius, 1);
+}
+- (NSString *)keyForField:(UITextField *)field {
+    if (field == self.altitudeField) return @"altitude";
+    return field == self.courseField ? @"course" : @"fluctuationRadius";
+}
+- (NSString *)nameForField:(UITextField *)field {
+    if (field == self.altitudeField) return @"Altitude";
+    return field == self.courseField ? @"Course" : @"Wander radius";
 }
 - (NSString *)labelForField:(UITextField *)field {
     if (field == self.altitudeField) return @"Altitude in meters";
@@ -721,8 +718,10 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
         return radius ? [NSString stringWithFormat:@"%@ meters, %@", LSSettingsDisplayNumber(radius.doubleValue, 1), LSSettingsWanderComparison(radius.doubleValue).lowercaseString] : @"Not set";
     };
     [self.radiusSlider addTarget:self action:@selector(radiusSlid) forControlEvents:UIControlEventValueChanged];
+    [self.radiusSlider addTarget:self action:@selector(radiusReleased) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     // Same rounding and detents as the slider.
     self.wanderPreview.dragged = ^(double meters) { [weakSelf applyRadius:LSSettingsDragMeters(meters) dragged:YES]; };
+    self.wanderPreview.released = ^{ [weakSelf radiusReleased]; };
     [self.radiusSlider.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
 
     UIStackView *content = LSStack(@[self.wanderPreview, line, self.radiusSlider, self.radiusErrorRow], LSSpaceM);
@@ -864,8 +863,11 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    self.navigationController.presentationController.delegate = self;
     [self updateClipboardButton];
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self.view endEditing:YES]; // Swiped away while typing: the number counts, as with Done.
 }
 - (void)updateClipboardButton {
     // Reading the clipboard shows a paste banner; hasStrings does not.
@@ -873,41 +875,12 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
     self.clipboardRestoreRow.enabled = available;
     self.clipboardRestoreRow.accessibilityHint = available ? @"Reads a copied backup. You see what it holds before anything changes." : @"The clipboard is empty. Copy a backup first.";
 }
-- (BOOL)field:(UITextField *)field changedFrom:(NSString *)initial {
-    NSNumber *now = LSParseDecimal(field.text, NSLocale.currentLocale), *was = LSParseDecimal(initial, NSLocale.currentLocale);
-    if (!now || !was) return ![field.text isEqualToString:initial];
+// An untouched field keeps its stored precision rather than the rounded text it shows.
+- (BOOL)fieldChanged:(UITextField *)field {
+    NSString *stored = [self storedTextForField:field];
+    NSNumber *now = LSParseDecimal(field.text, NSLocale.currentLocale), *was = LSParseDecimal(stored, NSLocale.currentLocale);
+    if (!now || !was) return ![field.text isEqualToString:stored];
     return fabs(now.doubleValue - was.doubleValue) > 1e-9;
-}
-- (BOOL)fieldChanged:(UITextField *)field { return [self field:field changedFrom:[self initialTextForField:field]]; }
-- (NSArray<NSString *> *)changedSettingNames {
-    NSMutableArray<NSString *> *names = [NSMutableArray array];
-    if ([self fieldChanged:self.altitudeField]) [names addObject:@"Altitude"];
-    if ([self fieldChanged:self.courseField]) [names addObject:@"Course"];
-    if (self.fluctuationSwitch.on != self.original.fluctuationEnabled) [names addObject:@"Wander while holding"];
-    if ([self fieldChanged:self.radiusField]) [names addObject:@"Wander radius"];
-    if (self.realSwitch.on != self.original.showRealLocation) [names addObject:@"Real location on map"];
-    if (self.openerSwitch.on != self.original.showFloatingButton) [names addObject:@"Floating button"];
-    if (self.unitsSegment.selectedSegmentIndex != self.original.units) [names addObject:@"Speed and distance"];
-    if (self.backgroundSwitch.on != self.original.continueInBackground) [names addObject:@"Keep routes moving"];
-    if (self.rememberSwitch.on != self.original.rememberLocation) [names addObject:@"Remember last selection"];
-    return names;
-}
-// Save is only offered, and swipe-to-dismiss only guarded, while something differs from
-// what is stored; changing a value back counts as no change.
-- (void)updateEditedState {
-    BOOL edited = [self changedSettingNames].count > 0;
-    self.navigationItem.rightBarButtonItem.enabled = edited;
-    self.modalInPresentation = edited;
-    if (edited == self.edited) return;
-    self.edited = edited;
-    self.titleStack.accessibilityLabel = edited ? @"Settings, unsaved changes" : @"Settings";
-    self.editedLabel.hidden = !edited;
-    if (edited) {
-        self.editedLabel.alpha = 0;
-        LSAnimate(^{ self.editedLabel.alpha = 1; }, nil);
-    }
-    [self.titleStack setNeedsLayout];
-    [self.navigationController.navigationBar setNeedsLayout];
 }
 - (nullable NSNumber *)liveValue:(UITextField *)field {
     NSNumber *number = LSParseDecimal(field.text, NSLocale.currentLocale);
@@ -932,7 +905,7 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
     field.accessibilityHint = [self hintForField:field];
     UIView *row = [self errorRowForField:field];
     if (row.hidden == !visible) return;
-    if (visible && !self.saving) LSAnnounce(error.text); // Save announces its own.
+    if (visible) LSAnnounce(error.text);
     LSAnimate(^{
         row.hidden = !visible;
         row.alpha = visible ? 1 : 0;
@@ -966,15 +939,102 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
     self.lastDetent = radius ? radius.doubleValue : 0;
 }
 
+#pragma mark Applying and Undo
+
+// Stores one setting at once and keeps what it was for Undo. The rest is read afresh, as a
+// route that ends meanwhile stores the course it ended on.
+- (void)set:(NSString *)key to:(NSNumber *)value name:(NSString *)name control:(UIView *)control {
+    LSSettings *settings = LSSettings.storedSettings;
+    LSSettingsStep *step = [[LSSettingsStep alloc] init];
+    step.key = key;
+    step.name = name;
+    step.before = [settings valueForKey:key];
+    step.control = control;
+    if ([step.before isEqualToNumber:value]) return;
+    PersistenceManager *store = PersistenceManager.shared;
+    step.forgotten = store.hasStoredCoordinate ? store.spoofCoordinate : kCLLocationCoordinate2DInvalid;
+    [settings setValue:value forKey:key];
+    if (![LSSessionController.shared saveSettings:settings]) {
+        LSShowToast(self.view, @"This setting couldn’t be changed. Try again.", @"exclamationmark.triangle.fill");
+        LSHapticWarning();
+        [self showStored];
+        return;
+    }
+    if (store.hasStoredCoordinate) step.forgotten = kCLLocationCoordinate2DInvalid;
+    [self.steps addObject:step];
+    [self settingsChanged];
+}
+- (void)settingsChanged {
+    LSSettingsStep *last = self.steps.lastObject;
+    self.undoItem.accessibilityLabel = last ? [NSString stringWithFormat:@"Undo %@", last.name] : @"Undo";
+    UIBarButtonItem *item = last ? self.undoItem : nil;
+    if (self.navigationItem.leftBarButtonItem != item) [self.navigationItem setLeftBarButtonItem:item animated:LSMapAnimationsEnabled()];
+    [LSOverlayManager refreshOpeners];
+    if (self.didChange) self.didChange();
+}
+- (void)undo {
+    // A number being typed is taken over first, so it is what goes back. One that can't be
+    // used was never applied: only its field goes back.
+    UITextField *typing = [self typingField];
+    [self.view endEditing:YES];
+    if (typing && ![self errorRowForField:typing].hidden) { [self showStored]; LSHapticSelection(); return; }
+    LSSettingsStep *step = self.steps.lastObject;
+    if (!step) return;
+    LSSettings *settings = LSSettings.storedSettings;
+    [settings setValue:step.before forKey:step.key];
+    if (![LSSessionController.shared saveSettings:settings]) { LSHapticWarning(); return; }
+    PersistenceManager *store = PersistenceManager.shared;
+    if (CLLocationCoordinate2DIsValid(step.forgotten) && !store.hasStoredCoordinate) [store setSpoofCoordinate:step.forgotten enabled:NO];
+    [self.steps removeLastObject];
+    [self showStored];
+    [self settingsChanged];
+    LSHapticSelection();
+    LSAnnounce([NSString stringWithFormat:@"%@ is back to what it was", step.name]);
+    UIView *control = step.control;
+    if (control.window) [self.scroll scrollRectToVisible:CGRectInset([control convertRect:control.bounds toView:self.scroll], 0, -LSSpaceXL) animated:LSMapAnimationsEnabled()];
+}
+// Every control as stored.
+- (void)showStored {
+    LSSettings *stored = LSSettings.storedSettings;
+    BOOL animated = LSMapAnimationsEnabled();
+    [self.fluctuationSwitch setOn:stored.fluctuationEnabled animated:animated];
+    [self.rememberSwitch setOn:stored.rememberLocation animated:animated];
+    [self.realSwitch setOn:stored.showRealLocation animated:animated];
+    [self.openerSwitch setOn:stored.showFloatingButton animated:animated];
+    [self.backgroundSwitch setOn:stored.continueInBackground animated:animated];
+    self.unitsSegment.selectedSegmentIndex = stored.units;
+    [self updateUnitsDetail];
+    for (UITextField *field in @[self.altitudeField, self.courseField, self.radiusField]) {
+        if ([self fieldChanged:field]) field.text = [self storedTextForField:field];
+        [self showError:NO forField:field];
+    }
+    [self syncSliderToField];
+    [self updateLiveDetailsAnimated:YES];
+    [self setRadiusRowVisible:stored.fluctuationEnabled];
+}
+- (nullable UITextField *)typingField {
+    for (UITextField *field in @[self.altitudeField, self.courseField, self.radiusField]) if (field.isFirstResponder) return field;
+    return nil;
+}
+
 #pragma mark Events
 
 - (void)fieldEdited:(UITextField *)field {
     if (![self errorRowForField:field].hidden && [self liveValue:field]) [self showError:NO forField:field];
     if (field == self.radiusField) [self syncSliderToField];
     [self updateLiveDetailsAnimated:YES];
-    [self updateEditedState];
 }
-- (void)radiusSlid { [self applyRadius:LSSettingsSliderMeters(self.radiusSlider.value) dragged:NO]; }
+// The number in a field, once it is no longer being changed.
+- (void)commitField:(UITextField *)field {
+    NSNumber *value = [self liveValue:field];
+    if (value && [self fieldChanged:field]) [self set:[self keyForField:field] to:value name:[self nameForField:field] control:field];
+}
+- (void)radiusSlid {
+    [self applyRadius:LSSettingsSliderMeters(self.radiusSlider.value) dragged:NO];
+    if (!self.radiusSlider.isTracking) [self radiusReleased]; // VoiceOver steps it without a touch.
+}
+// One change per drag, so Undo goes back to where the drag began.
+- (void)radiusReleased { [self commitField:self.radiusField]; }
 // From the slider, a selection tick on each preset; from a drag on the preview, a selection
 // tick as the shown value steps, at most every 60 ms: on the log ring a fast drag crosses
 // several steps per point and would otherwise buzz. Then field, slider, readout and preview follow.
@@ -995,15 +1055,14 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
     self.lastDetent = meters;
     if (!changed) return;
     self.radiusField.text = text;
-    [self validateField:self.radiusField format:NO];
+    [self validateField:self.radiusField];
     if (!self.radiusSlider.isTracking) self.radiusSlider.value = LSSettingsSliderValue(meters);
     [self updateLiveDetailsAnimated:NO];
-    [self updateEditedState];
 }
 - (void)unitsChanged {
     LSHapticSelection();
     [self updateUnitsDetail];
-    [self updateEditedState];
+    [self set:@"units" to:@(self.unitsSegment.selectedSegmentIndex) name:@"Speed and distance" control:self.unitsSegment];
 }
 - (void)updateUnitsDetail {
     BOOL miles = LSPreferenceUsesMiles(self.unitsSegment.selectedSegmentIndex);
@@ -1012,8 +1071,13 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
 }
 - (void)switchChanged:(UISwitch *)control {
     LSHapticSelection();
-    if (control == self.fluctuationSwitch) [self setRadiusRowVisible:control.on];
-    [self updateEditedState];
+    if (control == self.fluctuationSwitch) {
+        [self setRadiusRowVisible:control.on];
+        [self set:@"fluctuationEnabled" to:@(control.on) name:@"Wander while holding" control:control];
+    } else if (control == self.realSwitch) [self set:@"showRealLocation" to:@(control.on) name:@"Real location on map" control:control];
+    else if (control == self.openerSwitch) [self set:@"showFloatingButton" to:@(control.on) name:@"Floating button" control:control];
+    else if (control == self.backgroundSwitch) [self set:@"continueInBackground" to:@(control.on) name:@"Keep routes moving" control:control];
+    else if (control == self.rememberSwitch) [self set:@"rememberLocation" to:@(control.on) name:@"Remember last selection" control:control];
 }
 - (void)setRadiusRowVisible:(BOOL)visible {
     if (self.radiusRow.hidden == !visible) return;
@@ -1028,21 +1092,13 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
     });
 }
 - (void)dismissKeyboard { [self.view endEditing:YES]; }
-- (BOOL)validateField:(UITextField *)field format:(BOOL)format {
+- (BOOL)validateField:(UITextField *)field {
     NSNumber *value = [self liveValue:field];
     UILabel *error = [self errorForField:field];
-    if (field == self.altitudeField) {
-        error.text = @"Enter an altitude from −500 to 10,000 meters.";
-        if (value) self.draft.altitude = value.doubleValue;
-    } else if (field == self.courseField) {
-        error.text = @"Enter a course from 0 to less than 360 degrees.";
-        if (value) self.draft.course = value.doubleValue;
-    } else {
-        error.text = @"Enter a radius from 1 to 1,000 meters.";
-        if (value) self.draft.fluctuationRadius = value.doubleValue;
-    }
+    if (field == self.altitudeField) error.text = @"Not applied. Enter an altitude from −500 to 10,000 meters.";
+    else if (field == self.courseField) error.text = @"Not applied. Enter a course from 0 to less than 360 degrees.";
+    else error.text = @"Not applied. Enter a radius from 1 to 1,000 meters.";
     [self showError:value == nil forField:field];
-    if (value && format) field.text = LSFormatDecimal(value.doubleValue, 6);
     return value != nil;
 }
 - (void)textFieldDidBeginEditing:(UITextField *)field {
@@ -1051,10 +1107,14 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
     });
 }
 - (void)textFieldDidEndEditing:(UITextField *)field {
-    [self validateField:field format:YES];
+    // Left empty, it goes back to the number in use.
+    if (![field.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].length) field.text = [self storedTextForField:field];
+    if ([self validateField:field]) {
+        field.text = LSFormatDecimal([self liveValue:field].doubleValue, 6);
+        [self commitField:field];
+    }
     if (field == self.radiusField) [self syncSliderToField];
     [self updateLiveDetailsAnimated:YES];
-    [self updateEditedState];
 }
 - (BOOL)textFieldShouldReturn:(UITextField *)field {
     if (field == self.altitudeField) [self.courseField becomeFirstResponder];
@@ -1062,67 +1122,14 @@ static UIView *LSSettingsSection(NSString *header, UIView *card, NSString *foote
     else [self dismissKeyboard];
     return YES;
 }
-- (void)save {
-    self.saving = YES;
-    [self saveNow];
-    self.saving = NO;
-}
-- (void)saveNow {
+- (void)close {
+    // Done while typing takes the number over; one that can't be used says so first.
+    UITextField *typing = [self typingField];
     [self.view endEditing:YES];
-    if (!self.edited) { [self dismissViewControllerAnimated:LSMapAnimationsEnabled() completion:nil]; return; }
-    BOOL altitude = [self validateField:self.altitudeField format:NO];
-    BOOL course = [self validateField:self.courseField format:NO];
-    BOOL radius = !self.fluctuationSwitch.on || [self validateField:self.radiusField format:NO];
-    if (!altitude || !course || !radius) {
-        UITextField *invalid = !altitude ? self.altitudeField : (!course ? self.courseField : self.radiusField);
-        [invalid becomeFirstResponder];
-        LSHapticWarning();
-        LSAnnounce([self errorForField:invalid].text);
-        return;
-    }
-    // Untouched fields keep their stored precision rather than the rounded text shown.
-    if (![self fieldChanged:self.altitudeField]) self.draft.altitude = self.original.altitude;
-    if (![self fieldChanged:self.courseField]) self.draft.course = self.original.course;
-    if (![self fieldChanged:self.radiusField]) self.draft.fluctuationRadius = self.original.fluctuationRadius;
-    self.draft.fluctuationEnabled = self.fluctuationSwitch.on;
-    self.draft.rememberLocation = self.rememberSwitch.on;
-    self.draft.showRealLocation = self.realSwitch.on;
-    self.draft.showFloatingButton = self.openerSwitch.on;
-    self.draft.continueInBackground = self.backgroundSwitch.on;
-    self.draft.units = self.unitsSegment.selectedSegmentIndex;
-    if (![LSSessionController.shared saveSettings:self.draft]) {
-        LSShowToast(self.view, @"These settings couldn’t be saved. Check the values and try again.", @"exclamationmark.triangle.fill");
-        LSHapticWarning();
-        return;
-    }
-    [LSOverlayManager refreshOpeners];
-    LSHapticSuccess();
-    if (self.didSave) self.didSave();
-    LSAnnounce(@"Settings saved");
+    if (typing && ![self errorRowForField:typing].hidden) { LSHapticWarning(); return; }
     [self dismissViewControllerAnimated:LSMapAnimationsEnabled() completion:nil];
 }
-- (void)presentationControllerDidAttemptToDismiss:(UIPresentationController *)controller {
-    (void)controller;
-    [self confirmDiscard];
-}
-// Swiping down used to throw away edited settings without a word; this names what changed.
-- (void)confirmDiscard {
-    if (self.presentedViewController) return;
-    NSArray<NSString *> *names = [self changedSettingNames];
-    NSString *list = [NSListFormatter localizedStringByJoiningStrings:names];
-    NSString *message = names.count
-        ? [NSString stringWithFormat:@"You changed %@. Save to apply %@ now, or discard to keep things as they were.", list, names.count == 1 ? @"it" : @"them"]
-        : @"You have unsaved changes.";
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:nil message:message preferredStyle:UIAlertControllerStyleActionSheet];
-    __weak typeof(self) weakSelf = self;
-    [sheet addAction:[UIAlertAction actionWithTitle:@"Save changes" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) { [weakSelf save]; }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"Discard changes" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
-        [weakSelf dismissViewControllerAnimated:LSMapAnimationsEnabled() completion:nil];
-    }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"Keep editing" style:UIAlertActionStyleCancel handler:nil]];
-    sheet.popoverPresentationController.barButtonItem = self.navigationItem.leftBarButtonItem;
-    [self presentViewController:sheet animated:LSMapAnimationsEnabled() completion:nil];
-}
+
 #pragma mark - Backup (#21)
 
 - (void)exportBackup:(UIView *)sender {
@@ -1217,9 +1224,8 @@ static NSString *LSSettingsCount(NSUInteger count, NSString *one, NSString *many
     NSString *replaceText = places || recents || routes
         ? [NSString stringWithFormat:@"Replace removes your %@ and uses the backup’s instead.", [NSListFormatter localizedStringByJoiningStrings:replaced]]
         : @"Replace uses the backup’s places and recents.";
-    NSMutableString *message = [NSMutableString stringWithFormat:@"This backup%@ has %@.\n\n%@\n%@\nSettings are restored either way.",
+    NSString *message = [NSString stringWithFormat:@"This backup%@ has %@.\n\n%@\n%@\nSettings are restored either way.",
                                 when, [NSListFormatter localizedStringByJoiningStrings:parts], mergeText, replaceText];
-    if (self.edited) [message appendString:@"\n\nRestoring closes Settings, so your unsaved changes here are discarded."];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Restore backup?" message:message preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) weakSelf = self;
     UIAlertAction *merge = [UIAlertAction actionWithTitle:@"Merge" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) { [weakSelf restore:data replace:NO]; }];
@@ -1238,7 +1244,7 @@ static NSString *LSSettingsCount(NSUInteger count, NSString *one, NSString *many
         LSHapticWarning();
         return;
     }
-    // The stored settings changed underneath this screen's edits, so it closes.
+    // The stored settings changed underneath this screen, so it closes.
     [LSOverlayManager refreshOpeners];
     LSHapticSuccess();
     NSMutableArray<NSString *> *added = [NSMutableArray arrayWithObject:LSSettingsCount(result.placeCount, @"place", @"places")];
@@ -1248,14 +1254,13 @@ static NSString *LSSettingsCount(NSUInteger count, NSString *one, NSString *many
     [self dismissViewControllerAnimated:LSMapAnimationsEnabled() completion:^{ if (done) done(message); }];
 }
 
-- (void)cancel {
-    if (self.edited) { [self confirmDiscard]; return; }
-    [self dismissViewControllerAnimated:LSMapAnimationsEnabled() completion:nil];
-}
-- (BOOL)accessibilityPerformEscape { [self cancel]; return YES; }
+- (BOOL)accessibilityPerformEscape { [self close]; return YES; }
 - (NSArray<UIKeyCommand *> *)keyCommands {
-    UIKeyCommand *save = [UIKeyCommand keyCommandWithInput:@"s" modifierFlags:UIKeyModifierCommand action:@selector(save)];
-    save.discoverabilityTitle = @"Save settings";
-    return @[[UIKeyCommand keyCommandWithInput:UIKeyInputEscape modifierFlags:0 action:@selector(cancel)], save];
+    UIKeyCommand *close = [UIKeyCommand keyCommandWithInput:UIKeyInputEscape modifierFlags:0 action:@selector(close)];
+    close.discoverabilityTitle = @"Close settings";
+    if (!self.steps.count) return @[close];
+    UIKeyCommand *undo = [UIKeyCommand keyCommandWithInput:@"z" modifierFlags:UIKeyModifierCommand action:@selector(undo)];
+    undo.discoverabilityTitle = [NSString stringWithFormat:@"Undo %@", self.steps.lastObject.name];
+    return @[close, undo];
 }
 @end
