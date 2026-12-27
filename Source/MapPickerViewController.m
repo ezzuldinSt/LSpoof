@@ -522,6 +522,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(sessionChanged:) name:LSSessionDidChangeNotification object:LSSessionController.shared];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(backgrounded:) name:UIApplicationDidEnterBackgroundNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(activated:) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardMoved:) name:UIKeyboardWillChangeFrameNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(contentSizeChanged:) name:UIContentSizeCategoryDidChangeNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(sceneDeactivated:) name:UISceneWillDeactivateNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(sceneActivated:) name:UISceneDidActivateNotification object:nil];
@@ -573,8 +574,6 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     BOOL large = UIContentSizeCategoryIsAccessibilityCategory(self.traitCollection.preferredContentSizeCategory);
     UILayoutConstraintAxis playback = self.view.bounds.size.height >= 600 && large ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
     if (self.playbackRow.axis != playback) self.playbackRow.axis = playback;
-    UILayoutConstraintAxis speeds = large ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
-    if (self.speedRow.axis != speeds) self.speedRow.axis = speeds;
     [self layoutPlaceActions:large];
     [self layoutFloatingSurfaces];
 }
@@ -1308,10 +1307,29 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     CGFloat available = height - (fullMap ? 0 : top + bottom);
     LSSetConstant(self.mapHeight, fullMap ? height : MIN(400, MAX(220, available * 0.45)));
     // With the footer hidden the content still clears the home indicator.
-    UIEdgeInsets inset = UIEdgeInsetsMake(0, 0, fullMap || bottom > 0 ? 0 : safe.bottom, 0);
+    UIEdgeInsets inset = UIEdgeInsetsMake(0, 0, MAX(side ? 0 : self.keyboardCover, fullMap || bottom > 0 ? 0 : safe.bottom), 0);
     if (!UIEdgeInsetsEqualToEdgeInsets(self.scroll.contentInset, inset)) self.scroll.contentInset = inset;
     UIEdgeInsets indicators = location && !side ? UIEdgeInsetsMake(top, 0, bottom, 0) : UIEdgeInsetsZero;
     if (!UIEdgeInsetsEqualToEdgeInsets(self.scroll.verticalScrollIndicatorInsets, indicators)) self.scroll.verticalScrollIndicatorInsets = indicators;
+}
+// Typing a speed: the planner can scroll clear of the keyboard, and the field comes into sight.
+- (void)keyboardMoved:(NSNotification *)note {
+    self.keyboardFrame = [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    [self makeRoomForKeyboard];
+}
+- (void)makeRoomForKeyboard {
+    UIScrollView *scroll = self.sideLayout ? self.sideScroll : self.scroll;
+    UIView *field = self.speedView;
+    CGFloat cover = 0;
+    if (field.window && self.speedView.typing && !CGRectIsEmpty(self.keyboardFrame)) {
+        CGRect keyboard = [self.view convertRect:self.keyboardFrame fromCoordinateSpace:field.window.screen.coordinateSpace];
+        cover = MAX(0, CGRectGetMaxY([scroll convertRect:scroll.bounds toView:self.view]) - CGRectGetMinY(keyboard));
+    }
+    if (fabs(cover - self.keyboardCover) < 0.5) return;
+    self.keyboardCover = cover;
+    self.sideScroll.contentInset = UIEdgeInsetsMake(0, 0, self.sideLayout ? cover : 0, 0);
+    [self layoutFloatingSurfaces];
+    if (cover > 0) [scroll scrollRectToVisible:CGRectInset([field convertRect:field.bounds toView:scroll], 0, -12) animated:LSMapAnimationsEnabled()];
 }
 - (void)mapContainerDidLayout {
     UIEdgeInsets margins = [self mapObscuredInsets];
@@ -1760,7 +1778,7 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     self.selectionRevision++;
     BOOL mapSeen = tab != previous && self.didInitialMapFit && !self.mapContainer.isHidden;
     if (mapSeen) self.lookedAt = [self.mapView convertPoint:[self middleOfFreeMap] toCoordinateFromView:self.mapView];
-    if (tab != self.tab) [self finishDrawing];
+    if (tab != self.tab) { [self finishDrawing]; [self.speedView endEditing:YES]; }
     [self cancelDirections];
     self.tab = tab;
     if (self.tabs.selectedSegmentIndex != tab) self.tabs.selectedSegmentIndex = tab;
@@ -2615,6 +2633,9 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
 - (void)mapViewDidFinishRenderingMap:(MKMapView *)map fullyRendered:(BOOL)fullyRendered {
     if (map == self.mapView && fullyRendered) [self setMapState:LSMapStateReady];
 }
+- (void)mapView:(MKMapView *)map regionDidChangeAnimated:(__unused BOOL)animated {
+    if (map == self.mapView) [self mapZoomChanged];
+}
 - (MKAnnotationView *)mapView:(MKMapView *)map viewForAnnotation:(id<MKAnnotation>)annotation {
     if ([annotation isKindOfClass:MKUserLocation.class]) return nil;
     if ([annotation isKindOfClass:LSMovingAnnotation.class] || [annotation isKindOfClass:LSRealAnnotation.class]) {
@@ -2649,8 +2670,8 @@ static void LSSetButtonRadius(UIButton *button, CGFloat radius) {
     view.glyphImage = [UIImage systemImageNamed:annotation == self.pin && self.placeApplied ? @"checkmark" : @"mappin"];
     // The place card names the pin; a caption under it only crowded the map.
     if (annotation == self.pin) view.titleVisibility = MKFeatureVisibilityHidden;
-    if ([annotation isKindOfClass:LSStartAnnotation.class]) { view.markerTintColor = LSSuccessColor(); view.glyphImage = [UIImage systemImageNamed:@"figure.walk"]; }
-    if ([annotation isKindOfClass:LSDestinationAnnotation.class]) { view.markerTintColor = LSErrorColor(); view.glyphImage = [UIImage systemImageNamed:@"flag.checkered"]; }
+    if ([annotation isKindOfClass:LSStartAnnotation.class]) { view.markerTintColor = LSSuccessColor(); view.glyphImage = nil; view.glyphText = @"A"; }
+    if ([annotation isKindOfClass:LSDestinationAnnotation.class]) { view.markerTintColor = LSErrorColor(); view.glyphImage = nil; view.glyphText = @"B"; }
     if ([annotation isKindOfClass:LSStopAnnotation.class]) {
         NSUInteger index = [self.routeStops indexOfObject:(LSStopAnnotation *)annotation];
         view.markerTintColor = LSWarningColor();

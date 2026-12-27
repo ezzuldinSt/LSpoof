@@ -5,6 +5,7 @@
 #import "LSRoute.h"
 #import "LSRouteStore.h"
 #import "LSPlaceVisit.h"
+#import "LSSpeedView.h"
 #import <MapKit/MapKit.h>
 NS_ASSUME_NONNULL_BEGIN
 
@@ -76,9 +77,13 @@ FOUNDATION_EXPORT UIButton *LSPlainIconButton(NSString *symbol, NSString *label,
 @property (nonatomic, strong) UIButton *toButton;
 @property (nonatomic, strong) UISegmentedControl *endpointSegment;
 @property (nonatomic, strong) UISegmentedControl *profileSegment;
-@property (nonatomic, strong) UIButton *speedButton;
-@property (nonatomic, strong) NSArray<UIButton *> *speedChips;
-@property (nonatomic, strong) UIStackView *speedRow;
+@property (nonatomic, strong) LSSpeedView *speedView;
+// While the speed is typed: the top of the keyboard on the screen, and how much of the planner's
+// scroll view is under it.
+@property (nonatomic) CGRect keyboardFrame;
+@property (nonatomic) CGFloat keyboardCover;
+// When the trip time may follow the slider again; working it out takes a while on a long route.
+@property (nonatomic) NSTimeInterval speedPreviewAt;
 @property (nonatomic, strong) UIButton *drawPathButton;
 // The drift pattern the next run of the draft plays with, so its trip time is the one shown.
 @property (nonatomic) NSUInteger draftVariationSeed;
@@ -135,6 +140,7 @@ FOUNDATION_EXPORT UIButton *LSPlainIconButton(NSString *symbol, NSString *label,
 - (void)setSelection:(CLLocationCoordinate2D)coordinate name:(NSString *)name;
 - (void)renderSelectedLocation;
 - (void)openPlaceChooser:(NSString *)title coordinate:(CLLocationCoordinate2D)coordinate completion:(void (^)(CLLocationCoordinate2D, NSString *))completion;
+- (void)makeRoomForKeyboard; // For the speed field, while it is typed in.
 - (void)showMessage:(NSString *)message;
 - (void)showMessage:(NSString *)message symbol:(nullable NSString *)symbol;
 - (void)updateRadiusPreview;
@@ -174,6 +180,7 @@ FOUNDATION_EXPORT UIButton *LSPlainIconButton(NSString *symbol, NSString *label,
 - (LSRoute *)currentVersionOfRoute:(LSRoute *)route;
 // A playback setting changed: the playing draft takes it, with a message, and the panel shows it.
 - (void)optionsChanged:(nullable NSString *)message;
+- (void)mapZoomChanged; // The arrows on the route line keep their size.
 // Saved routes and resume (#20).
 - (void)saveCurrentRoute;
 // Fills the planner with a saved route as a draft; start also starts it (asking first when
@@ -225,6 +232,10 @@ typedef NS_ENUM(NSInteger, LSRouteEditScope) { LSRouteEditPlaces, LSRouteEditSpe
 - (void)updateUndoButton;
 // A message that offers to take back the latest edit.
 - (void)offerUndo:(NSString *)message symbol:(NSString *)symbol;
+// The same with another button, for as long as it is the latest.
+- (void)offer:(NSString *)title message:(NSString *)message symbol:(NSString *)symbol action:(dispatch_block_t)action;
+// Undo; quietly, without a message, before another edit takes its place.
+- (void)takeBackRouteEditQuietly:(BOOL)quietly;
 @end
 @class LSRouteEdit;
 @interface MapPickerViewController () // Undo
@@ -291,7 +302,7 @@ FOUNDATION_EXPORT NSURL * _Nullable LSWriteTrackFile(NSData *trackPoints, NSStri
 // above it; nil while the footer is hidden (the toast then sits above the safe area).
 - (nullable UIView *)toastAnchorView;
 @end
-@class LSRouteRailView, LSRouteInstrumentView, LSRouteStatView;
+@class LSRouteRailView, LSRouteInstrumentView, LSRouteStatView, LSRouteArrows, LSRouteArrowRenderer;
 @interface MapPickerViewController () // Route planner and playback (MapPickerViewController+Route.m)
 // Planner card: From, stops and To on one connected rail, and endpointSegment for what a map
 // tap sets.
@@ -319,7 +330,6 @@ FOUNDATION_EXPORT NSURL * _Nullable LSWriteTrackFile(NSData *trackPoints, NSStri
 @property (nonatomic, strong) UIView *routeStatsWrap;
 @property (nonatomic, copy) NSArray<LSRouteStatView *> *routeStats;
 @property (nonatomic, strong) UIView *routeToolsWrap;
-@property (nonatomic, strong, nullable) UIView *routeTip;
 @property (nonatomic) NSUInteger routeExportRevision;
 // Link and file imports: a token per import, so a superseded one can clear its busy status.
 @property (nonatomic) NSUInteger routeImportToken;
@@ -337,6 +347,11 @@ FOUNDATION_EXPORT NSURL * _Nullable LSWriteTrackFile(NSData *trackPoints, NSStri
 @property (nonatomic, strong, nullable) MKPolyline *routeCasing;
 @property (nonatomic, weak, nullable) MKPolylineRenderer *routeLineRenderer;
 @property (nonatomic, weak, nullable) MKPolylineRenderer *routeCasingRenderer;
+@property (nonatomic, strong, nullable) MKPolyline *routeTrail; // The grey under the travelled part.
+@property (nonatomic, weak, nullable) MKPolylineRenderer *routeTrailRenderer;
+// Small arrows on the line, the way the route goes.
+@property (nonatomic, strong, nullable) LSRouteArrows *routeArrows;
+@property (nonatomic, weak, nullable) LSRouteArrowRenderer *routeArrowRenderer;
 @property (nonatomic) double routeTraveledShown;
 @property (nonatomic) NSTimeInterval routeTraveledAt;
 @property (nonatomic) NSUInteger routeDrawRevision;

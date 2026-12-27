@@ -14,4 +14,17 @@ double LSSpeedShownMaximum(bool miles);
 // shown unit. Returns kmh itself when it cannot go further.
 double LSNextSpeedKmh(double kmh, int direction, bool miles);
 
+// The speed slider. A position runs from 0 to 1, with the presets as notches at even distances
+// and most of the way between them kept for the speeds people move at.
+enum { LSSpeedNotchCount = 5 };
+double LSSpeedOfNotch(int notch);          // km/h: walk, jog, run, bike, drive
+double LSSpeedPosition(double kmh);
+// The speed at a position, in km/h: a notch when it is close to one, a round value of the shown
+// unit otherwise. The notches hold on a little.
+double LSSpeedAtPosition(double position, bool miles);
+// The notch a speed is on, or -1.
+int LSSpeedNotch(double kmh);
+// Whether a drag from one speed to the next reached or passed a notch.
+bool LSSpeedMeetsNotch(double from, double to);
+
 #endif

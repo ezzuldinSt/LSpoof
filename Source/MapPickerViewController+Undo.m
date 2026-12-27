@@ -95,7 +95,9 @@ static const NSUInteger kLSMostEdits = 30;
     return self.routeEdits.count > 0 && self.tab == LSPickerTabRoute && !self.routeFolded && !self.isDrawingPath && !self.closed;
 }
 
-- (void)undoRouteEdit {
+- (void)undoRouteEdit { [self takeBackRouteEditQuietly:NO]; }
+
+- (void)takeBackRouteEditQuietly:(BOOL)quietly {
     LSRouteEdit *edit = self.routeEdits.lastObject;
     if (!edit || ![self canUndoRouteEdit]) return;
     [self.routeEdits removeLastObject];
@@ -134,8 +136,10 @@ static const NSUInteger kLSMostEdits = 30;
     [self optionsChanged:nil];
     if (!edit.route && self.startPin && self.endPin) [self fetchRoute];
     for (LSPlannedPlace *place in edit.places) [self lookUpVisitOfPlace:place.pin];
-    LSHapticSelection();
-    [self showMessage:[NSString stringWithFormat:@"Undone: %@.", edit.what] symbol:@"arrow.uturn.backward.circle.fill"];
+    if (!quietly) {
+        LSHapticSelection();
+        [self showMessage:[NSString stringWithFormat:@"Undone: %@.", edit.what] symbol:@"arrow.uturn.backward.circle.fill"];
+    }
     [self updateUndoButton];
 }
 
@@ -237,19 +241,25 @@ static const NSUInteger kLSMostEdits = 30;
 }
 
 - (void)offerUndo:(NSString *)message symbol:(NSString *)symbol {
+    __weak typeof(self) weakSelf = self;
+    [self offer:@"Undo" message:message symbol:symbol action:^{ [weakSelf undoRouteEdit]; }];
+}
+
+// Something to do about the latest edit, for as long as it is the latest.
+- (void)offer:(NSString *)title message:(NSString *)message symbol:(NSString *)symbol action:(dispatch_block_t)action {
     LSRouteEdit *edit = self.routeEdits.lastObject;
     self.undoToastEdit = edit;
     __weak typeof(self) weakSelf = self;
-    // VoiceOver moves to the message, which offers Undo.
-    LSShowActionToast(self.view, [self toastAnchorView], message, symbol, @"Undo", ^{
+    // VoiceOver moves to the message, which has the button.
+    LSShowActionToast(self.view, [self toastAnchorView], message, symbol, title, ^{
         typeof(self) self = weakSelf;
         if (!self || self.closed || !edit || self.routeEdits.lastObject != edit) return;
         if (self.tab != LSPickerTabRoute) [self showTab:LSPickerTabRoute animated:YES];
-        [self undoRouteEdit];
+        action();
     });
 }
 
-// The message offers to take back the latest edit; after another one it would mean the wrong thing.
+// The message is about the latest edit; after another one its button would mean the wrong thing.
 - (void)dismissUndoToast {
     if (self.undoToastEdit && self.undoToastEdit == self.routeEdits.lastObject) LSDismissToast(self.view);
     self.undoToastEdit = nil;

@@ -2,6 +2,7 @@
 #include "../Source/RouteMotion.h"
 #include "../Source/RouteGeometry.h"
 #include "../Source/LSSpeed.h"
+#include "../Source/LSLineArrows.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -632,6 +633,113 @@ static void testTraffic(void) {
     freePath(&path);
 }
 
+static void testSpeedSlider(void) {
+    bool rising = true, back = true;
+    double last = -1;
+    for (double kmh = 1; kmh <= 500; kmh += 0.5) {
+        double position = LSSpeedPosition(kmh);
+        rising = rising && position > last && position >= 0 && position <= 1;
+        last = position;
+    }
+    CHECK(rising && LSSpeedPosition(1) == 0 && LSSpeedPosition(500) == 1 && LSSpeedPosition(9000) == 1 && LSSpeedPosition(NAN) == 0, "the slider runs from 1 to 500 km/h");
+    for (int notch = 0; notch < LSSpeedNotchCount; notch++) {
+        double kmh = LSSpeedOfNotch(notch), at = LSSpeedPosition(kmh);
+        back = back && LSSpeedNotch(kmh) == notch;
+        for (int miles = 0; miles < 2; miles++) back = back && LSSpeedAtPosition(at, miles) == kmh && LSSpeedAtPosition(at + 0.008, miles) == kmh && LSSpeedAtPosition(at - 0.008, miles) == kmh;
+        if (notch) CHECK(at - LSSpeedPosition(LSSpeedOfNotch(notch - 1)) >= 0.139, "notch %d has room for its name", notch);
+    }
+    CHECK(back && LSSpeedOfNotch(0) == 5 && LSSpeedOfNotch(1) == 8 && LSSpeedOfNotch(2) == 12 && LSSpeedOfNotch(3) == 15 && LSSpeedOfNotch(4) == 50, "the presets are notches that hold");
+    CHECK(isnan(LSSpeedOfNotch(-1)) && isnan(LSSpeedOfNotch(LSSpeedNotchCount)) && LSSpeedNotch(5.1) == -1, "nothing else is a notch");
+    for (int miles = 0; miles < 2; miles++) {
+        bool steady = true, round_ = true, inside = true;
+        double before = 0;
+        for (double at = 0; at <= 1.0001; at += 0.0005) {
+            double kmh = LSSpeedAtPosition(at, miles), shown = LSSpeedShown(kmh, miles);
+            steady = steady && kmh >= before - 1e-9;
+            before = kmh;
+            inside = inside && kmh >= 1 && kmh <= 500 && shown >= LSSpeedShownMinimum(miles) - 1e-9 && shown <= LSSpeedShownMaximum(miles) + 1e-9;
+            double step = shown < 9.9 ? 0.5 : (shown < 20 ? 1 : 5);
+            if (LSSpeedNotch(kmh) < 0 && shown < 300) round_ = round_ && fabs(shown / step - round(shown / step)) < 1e-6;
+        }
+        CHECK(steady && inside, "dragging right never slows down (miles %d)", miles);
+        CHECK(round_, "between the notches the values are round (miles %d)", miles);
+    }
+    // Every round value near the notches can be reached, also the ones right beside them.
+    double metric[] = {4.5, 5.5, 7.5, 9, 11, 13, 14, 16, 30, 45, 55, 60, 90, 120, 130}, imperial[] = {3, 5.5, 7, 8, 9, 10, 25, 30, 35, 55, 65, 70};
+    for (int miles = 0; miles < 2; miles++) {
+        double *wanted = miles ? imperial : metric;
+        int count = miles ? sizeof imperial / sizeof *imperial : sizeof metric / sizeof *metric;
+        for (int i = 0; i < count; i++) {
+            int hits = 0;
+            for (double at = 0; at <= 1; at += 0.001) if (fabs(LSSpeedShown(LSSpeedAtPosition(at, miles), miles) - wanted[i]) < 1e-6) hits++;
+            CHECK(hits >= 3, "%.1f %s can be dragged to (%d)", wanted[i], miles ? "mph" : "km/h", hits);
+        }
+    }
+    CHECK(LSSpeedMeetsNotch(7.5, 8) && LSSpeedMeetsNotch(7.5, 9) && LSSpeedMeetsNotch(60, 45) && LSSpeedMeetsNotch(5, 8), "a tick on a notch and past one");
+    CHECK(!LSSpeedMeetsNotch(8, 8) && !LSSpeedMeetsNotch(8, 9) && !LSSpeedMeetsNotch(9, 10) && !LSSpeedMeetsNotch(NAN, 8), "no tick when leaving one or between two");
+}
+
+static LSRouteCoordinate at(double east, double north) { // Meters from a corner in Munich.
+    return (LSRouteCoordinate){48.0 + north / 111194.93, 11.0 + east / (111194.93 * cos(48.0 * 3.14159265358979323846 / 180.0))};
+}
+
+static void testStopOnTheWay(void) {
+    LSRouteCoordinate line[] = {at(0, 0), at(1000, 0), at(1000, 1000)};
+    size_t part = 9;
+    CHECK(fabs(LSRouteMetersToLine(line, 3, at(400, 30), &part) - 30) < 0.5 && part == 0, "off the first street");
+    CHECK(fabs(LSRouteMetersToLine(line, 3, at(1040, 600), &part) - 40) < 0.5 && part == 1, "off the second street");
+    CHECK(fabs(LSRouteMetersToLine(line, 3, at(-30, -40), &part) - 50) < 0.5 && part == 0, "before the start");
+    CHECK(isinf(LSRouteMetersToLine(line, 1, at(0, 0), NULL)) && isinf(LSRouteMetersToLine(line, 3, (LSRouteCoordinate){NAN, 0}, NULL)), "no line, no distance");
+    // From, two stops and To, one after another to the east.
+    LSRouteCoordinate row[] = {at(0, 0), at(1000, 0), at(2000, 0), at(3000, 0)};
+    CHECK(LSRouteLegForStop(row, 4, NULL, 60, at(500, 200)) == 0 && LSRouteLegForStop(row, 4, NULL, 60, at(1500, -200)) == 1 && LSRouteLegForStop(row, 4, NULL, 60, at(2600, 50)) == 2, "a stop goes between its neighbours");
+    CHECK(LSRouteLegForStop(row, 4, NULL, 60, at(4000, 0)) == 2 && LSRouteLegForStop(row, 4, NULL, 60, at(-900, 0)) == 0, "past an end it joins the leg there");
+    CHECK(LSRouteLegForStop(row, 2, NULL, 60, at(9000, 9000)) == 0 && LSRouteLegForStop(row, 1, NULL, 60, at(0, 0)) == 0, "one leg takes every stop");
+    // The first leg goes the long way round, past a spot that is nearer to the second by air.
+    double off[] = {5, 900, 1800};
+    CHECK(LSRouteLegForStop(row, 4, off, 60, at(1500, 700)) == 0, "a stop on the line belongs to the leg that passes it");
+    double far[] = {200, 900, 1800};
+    CHECK(LSRouteLegForStop(row, 4, far, 60, at(1500, 700)) == 1, "away from the line the detour decides");
+    // Out and back along one street.
+    LSRouteCoordinate back[] = {at(0, 0), at(1000, 0), at(-500, 0)};
+    double both[] = {3, 4};
+    CHECK(LSRouteLegForStop(back, 3, both, 60, at(400, 3)) == 0 && LSRouteLegForStop(back, 3, both, 60, at(-300, 3)) == 1, "on a street passed twice the detour decides");
+    LSRouteCoordinate date[] = {{10, 179.9}, {10, -179.9}, {10, -179.5}};
+    CHECK(LSRouteLegForStop(date, 3, NULL, 60, (LSRouteCoordinate){10, 180}) == 0 && LSRouteLegForStop(date, 3, NULL, 60, (LSRouteCoordinate){10, -179.7}) == 1, "across the date line");
+}
+
+static void testLineArrows(void) {
+    CHECK(LSArrowGap(1000, 90, 34) == 1000.0 / 11 && LSArrowGap(100, 90, 34) == 100 && LSArrowGap(33, 90, 34) == 0 && LSArrowGap(NAN, 90, 34) == 0, "arrows are spread evenly");
+    // An L, 500 to the right and 500 down, with a point every 10.
+    LSLinePoint points[101];
+    double along[101];
+    for (int i = 0; i <= 100; i++) {
+        points[i] = (LSLinePoint){i <= 50 ? i * 10 : 500, i <= 50 ? 0 : (i - 50) * 10};
+        along[i] = i * 10;
+    }
+    LSLineArrow arrows[64];
+    LSLineRect all = {-50, -50, 700, 700};
+    size_t count = LSArrowsInRect(points, along, 101, 100, 6, all, arrows, 64);
+    bool right = count == 10;
+    for (size_t i = 0; i < count; i++) {
+        bool first = i < 5;
+        right = right && fabs(arrows[i].dx - (first ? 1 : 0)) < 1e-9 && fabs(arrows[i].dy - (first ? 0 : 1)) < 1e-9;
+        right = right && fabs(arrows[i].x - (first ? 50 + i * 100.0 : 500)) < 1e-6 && fabs(arrows[i].y - (first ? 0 : 50 + (i - 5) * 100.0)) < 1e-6;
+    }
+    CHECK(right, "they point the way the line goes (%zu)", count);
+    // Tiles side by side: every arrow is drawn whole, whichever tiles it touches.
+    size_t left = LSArrowsInRect(points, along, 101, 100, 6, (LSLineRect){-10, -10, 245, 20}, arrows, 64);
+    CHECK(left == 2 && LSArrowsInRect(points, along, 101, 100, 6, (LSLineRect){235, -10, 20, 20}, arrows, 64) == 1 && fabs(arrows[0].x - 250) < 1e-6, "a tile gets the arrows in it");
+    CHECK(LSArrowsInRect(points, along, 101, 100, 6, (LSLineRect){0, 200, 100, 100}, arrows, 64) == 0, "none away from the line");
+    CHECK(LSArrowsInRect(points, along, 101, 200, 6, all, arrows, 64) == 4 && LSArrowsInRect(points, along, 101, 1000, 6, all, arrows, 64) == 0, "none in the middle of a corner");
+    CHECK(LSArrowsInRect(points, along, 101, 1, 0.4, all, arrows, 64) == 64 && LSArrowsInRect(points, along, 101, 0, 6, all, arrows, 64) == 0, "never more than asked for");
+    // One long straight piece, seen up close: only what is in sight is looked at.
+    LSLinePoint ends[] = {{0, 0}, {1e9, 0}};
+    double length[] = {0, 1e9};
+    count = LSArrowsInRect(ends, length, 2, LSArrowGap(1e9, 90, 34), 6, (LSLineRect){5e8, -10, 900, 20}, arrows, 64);
+    CHECK((count == 10 || count == 11) && arrows[0].x > 5e8 - 1e-3 && arrows[count - 1].x < 5e8 + 900 + 1e-3, "far along a long line (%zu)", count);
+}
+
 int main(void) {
     testRoadLimits();
     testHalts();
@@ -641,6 +749,9 @@ int main(void) {
     testVariation();
     testOwnWaits();
     testSpeedUnits();
+    testSpeedSlider();
+    testStopOnTheWay();
+    testLineArrows();
     testCornerRadii();
     testConstantSpeed();
     testSmoothMotion();
