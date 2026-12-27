@@ -181,7 +181,8 @@ static BOOL LSValidBookmarkCoordinate(CLLocationCoordinate2D coordinate) {
             BOOL duplicate = NO;
             for (LSBookmark *existing in result) {
                 CLLocation *other = [[CLLocation alloc] initWithLatitude:existing.coordinate.latitude longitude:existing.coordinate.longitude];
-                if ([existing.identifier isEqualToString:candidate.identifier] || [other distanceFromLocation:target] < 5.0) { duplicate = YES; break; }
+                // Replacing brings back what was saved, two copies of one spot included.
+                if ([existing.identifier isEqualToString:candidate.identifier] || (!replace && [other distanceFromLocation:target] < 5.0)) { duplicate = YES; break; }
             }
             if (duplicate) continue;
             if ([ids containsObject:candidate.identifier]) candidate.identifier = NSUUID.UUID.UUIDString;
