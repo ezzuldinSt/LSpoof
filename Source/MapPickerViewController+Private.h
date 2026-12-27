@@ -23,6 +23,10 @@ FOUNDATION_EXPORT NSString *LSPlaceText(id<MKAnnotation> place);
 // An icon with a 44 pt target and no background of its own, for a glass panel over the map.
 FOUNDATION_EXPORT UIButton *LSPlainIconButton(NSString *symbol, NSString *label, UIColor *tint, UIColor * _Nullable fill);
 
+// The Saved list. In the panel over the map a drag down at its top moves the panel.
+@interface LSSheetTable : UITableView
+@property (nonatomic) BOOL inPanel;
+@end
 @interface MapPickerViewController () <UITableViewDataSource, UITableViewDelegate, UIDocumentPickerDelegate>
 @property (nonatomic) LSPickerTab tab;
 @property (nonatomic) LSEndpoint endpoint;
@@ -125,7 +129,8 @@ FOUNDATION_EXPORT UIButton *LSPlainIconButton(NSString *symbol, NSString *label,
 @property (nonatomic, strong) UIButton *slowerButton;
 @property (nonatomic, strong) UIButton *fasterButton;
 
-@property (nonatomic, strong) UITableView *savedTable;
+@property (nonatomic, strong) LSSheetTable *savedTable;
+@property (nonatomic) BOOL savedReordering; // The table's own editing is also on while a row is swiped open.
 @property (nonatomic, strong) UIView *savedToolbar;
 @property (nonatomic, strong) UIButton *editSavedButton;
 @property (nonatomic, strong) UILabel *savedHint;
@@ -159,6 +164,7 @@ FOUNDATION_EXPORT UIButton *LSPlainIconButton(NSString *symbol, NSString *label,
 - (void)buildRouteUI;
 - (void)restoreRoute;
 - (void)updateRouteUI;
+- (void)aimAtMissingEndpoint;
 - (void)assignEndpoint:(LSEndpoint)endpoint coordinate:(CLLocationCoordinate2D)coordinate name:(NSString *)name;
 - (void)cancelDirections;
 - (void)invalidateRouteDraft;
@@ -497,4 +503,65 @@ FOUNDATION_EXPORT NSURL * _Nullable LSWriteTrackFile(NSData *trackPoints, NSStri
 @property (nonatomic) CLLocationCoordinate2D savedHeldCoordinate;
 @property (nonatomic) CLLocationCoordinate2D savedReferenceCoordinate;
 @end
+// One panel over the map, phone upright (MapPickerViewController+Sheet.m).
+typedef NS_ENUM(NSInteger, LSSheetHeight) { LSSheetLow, LSSheetHalf, LSSheetFull };
+@interface MapPickerViewController () // One panel
+@property (nonatomic, strong, nullable) UIView *sheet;
+@property (nonatomic, strong) UIScrollView *sheetScroll;
+@property (nonatomic, strong) UIStackView *sheetStack;
+@property (nonatomic, strong) UIView *sheetSolid, *sheetGrabber;
+@property (nonatomic, strong) NSLayoutConstraint *sheetTop;
+@property (nonatomic, weak, nullable) UIPanGestureRecognizer *sheetFooterDrag;
+@property (nonatomic) LSSheetHeight sheetHeight;
+@property (nonatomic) LSSheetHeight sheetRest;      // Low or half, the last one: the map keeps clear of it.
+@property (nonatomic) LSSheetHeight sheetBeforeDrawing;
+@property (nonatomic) BOOL sheetDragging;
+@property (nonatomic, strong) UIView *sheetBody;
+@property (nonatomic, strong, nullable) NSMutableDictionary<NSNumber *, NSArray<NSNumber *> *> *sheetHeights; // By tab: the height it was left at.
+@property (nonatomic, strong) UIStackView *placeInfo;   // The place's state, name and coordinates.
+@property (nonatomic, strong) UIScrollView *placeScroll;
+@property (nonatomic, strong) NSLayoutConstraint *savedBottom;
+@property (nonatomic) CGFloat sheetDragFrom, sheetDragTop;
+@property (nonatomic) NSUInteger sheetMapRevision;
+@property (nonatomic) BOOL routeFitted;             // The map shows the whole route, until it is moved.
+@property (nonatomic) NSTimeInterval routeFittedAt;
+@property (nonatomic, strong) UIStackView *playRow;
+@property (nonatomic, strong) UIButton *sheetSlower, *sheetPlay, *sheetFaster, *sheetOff;
+@property (nonatomic, strong) UIButton *sheetHold;
+@property (nonatomic, strong) UIStackView *routeCardsStack, *routeDetailsStack, *routeStatusStack;
+@property (nonatomic, strong) UIView *routeStatusCard;
+// The shell's own views that the panel needs.
+@property (nonatomic, strong) UIView *chromeView;
+@property (nonatomic, strong) UIView *footerView;
+@property (nonatomic, strong) UIStackView *panelsStack, *sideStack, *footerPrimaryRow;
+@property (nonatomic, strong) NSLayoutConstraint *mapGuideToBottom;
+@property (nonatomic) BOOL didInitialMapFit;
+// Landscape on a phone: the header, the place card, the planner and Saved share a side panel on
+// the leading edge, the map fills the rest and the footer floats at its bottom.
+@property (nonatomic) BOOL sideLayout;
+@end
+@interface MapPickerViewController (LSSheet)
+@property (nonatomic, readonly) BOOL sheetShown, sheetPlays;
+- (void)buildSheet;
+- (void)arrangePanelsForSide:(BOOL)side;
+- (void)leaveSheetOfTab:(LSPickerTab)tab;
+- (void)enterSheetOfTab:(LSPickerTab)tab;
+- (void)placeSheet;
+- (void)trimRouteStatus;
+- (void)keepMapClearOfSheet:(CLLocationCoordinate2D)middle;
+- (void)sheetContentChanged;
+- (void)updatePlayRow;
+- (void)placeScheduleButton;
+- (void)setSheetHeight:(LSSheetHeight)height animated:(BOOL)animated;
+@end
+@interface MapPickerViewController (LSSheetNeeds)
+- (CGPoint)middleOfFreeMap;
+- (void)centerMapOn:(CLLocationCoordinate2D)coordinate animated:(BOOL)animated;
+- (void)turnOff;
+- (void)holdHere;
+- (void)slowerTapped;
+- (void)fasterTapped;
+- (void)instrumentPlayPause;
+@end
+FOUNDATION_EXPORT UIButton *LSTransportButton(NSString *symbol, NSString *label, CGFloat diameter, BOOL prominent);
 NS_ASSUME_NONNULL_END

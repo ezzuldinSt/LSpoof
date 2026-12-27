@@ -1124,6 +1124,17 @@ static UIView *LSFloatingGlass(UIView *content, CGFloat cornerRadius, CGFloat in
 }
 UIView *LSGlassPanel(UIView *content, CGFloat cornerRadius, CGFloat inset) { return LSFloatingGlass(content, cornerRadius, inset, NO); }
 UIView *LSGlassCapsule(UIView *content, CGFloat inset) { return LSFloatingGlass(content, 0, inset, YES); }
+void LSSetPanelGlass(UIView *panel, BOOL shown) {
+    static char keptEffect;
+    if (![panel isKindOfClass:LSFloatingPanelView.class]) return;
+    LSGlassEffectView *glass = (LSGlassEffectView *)((LSFloatingPanelView *)panel).lsGlass;
+    if ((glass.effect != nil) == shown) return;
+    if (!shown) objc_setAssociatedObject(glass, &keptEffect, glass.effect, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    glass.effect = shown ? objc_getAssociatedObject(glass, &keptEffect) : nil;
+    glass.lsDrawsEdge = shown && !LSLiquidGlassAvailable();
+    [glass ls_updateEdge];
+    panel.layer.shadowOpacity = !shown ? 0 : (LSLiquidGlassAvailable() ? 0.08 : 0.14);
+}
 
 @interface LSPillLabelView : UILabel
 @end

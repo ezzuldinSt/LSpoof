@@ -523,6 +523,14 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
 - (void)setCoordinates:(NSString *)text match:(NSRange)match;
 @end
 @implementation LSSavedRowCell
+// One ground for every state but touched. UIKit's own is darker for a row swiped open, and a cell whose
+// row was deleted that way kept it for the next row.
+- (void)updateConfigurationUsingState:(UICellConfigurationState *)state {
+    [super updateConfigurationUsingState:state];
+    UIBackgroundConfiguration *ground = [UIBackgroundConfiguration.listGroupedCellConfiguration updatedConfigurationForState:state];
+    ground.backgroundColor = state.isHighlighted || state.isSelected ? UIColor.systemGray4Color : LSCardColor();
+    self.backgroundConfiguration = ground;
+}
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
     self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
     if (!self) return nil;
@@ -747,7 +755,7 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
 
 @implementation MapPickerViewController (LSBookmarksUI)
 - (void)buildSavedUI {
-    self.savedTable = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
+    self.savedTable = [[LSSheetTable alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
     self.savedTable.dataSource = self;
     self.savedTable.delegate = self;
     self.savedTable.rowHeight = UITableViewAutomaticDimension;
@@ -835,7 +843,7 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     }, nil);
 }
 - (void)updateEditButton {
-    BOOL editing = self.savedTable.editing;
+    BOOL editing = self.savedReordering;
     UIButtonConfiguration *configuration = self.editSavedButton.configuration;
     configuration.title = editing ? @"Done" : @"Reorder";
     configuration.image = editing ? nil : [UIImage systemImageNamed:@"arrow.up.arrow.down"];
@@ -887,7 +895,10 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     NSArray<NSArray<NSString *> *> *keys = @[[savedKeys copy], [routeKeys copy], [recentKeys copy]];
     NSArray<NSArray<NSString *> *> *old = self.savedRowKeys;
     // Reordering only makes sense on the whole list.
-    if (self.savedTable.editing && (places.count < 2 || filtering)) [self.savedTable setEditing:NO animated:NO];
+    if (self.savedReordering && (places.count < 2 || filtering)) {
+        self.savedReordering = NO;
+        [self.savedTable setEditing:NO animated:NO];
+    }
     // Make the table read its counts while the model is unchanged, so a batch update is
     // compared with what is on screen rather than with a reload still pending.
     BOOL synced = animated && old.count == LSSavedSectionCount && self.savedTable.window && !self.savedTable.hidden &&
@@ -1076,7 +1087,7 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
 }
 - (void)updateSavedHint {
     NSString *text = nil, *spoken = nil;
-    if (self.savedTable.editing) {
+    if (self.savedReordering) {
         text = @"Drag the handles to reorder, then tap Done.";
         spoken = @"Reordering. Use the Move up and Move down actions on each place, then Done.";
     } else if ([self savedShowsDistances]) {
@@ -1118,18 +1129,21 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
 }
 - (void)toggleSavedEditing {
     [self.savedFilterField resignFirstResponder];
-    if (!self.savedTable.editing) {
+    // A row swiped open counts as editing too: close it first.
+    if (self.savedTable.editing && !self.savedReordering) [self.savedTable setEditing:NO animated:NO];
+    self.savedReordering = !self.savedReordering;
+    if (self.savedReordering) {
         for (NSIndexPath *path in self.savedTable.indexPathsForVisibleRows) {
             if (path.section == 0) [self.savedTable cellForRowAtIndexPath:path].showsReorderControl = YES;
         }
     }
-    [self.savedTable setEditing:!self.savedTable.editing animated:LSMapAnimationsEnabled()];
+    [self.savedTable setEditing:self.savedReordering animated:LSMapAnimationsEnabled()];
     LSHapticSelection();
     [self updateEditButton];
     [self updateSavedHint];
     [self savedHeaderChangedAnimated:YES];
-    if (!self.savedTable.editing) [self reconfigureVisibleSavedRows];
-    LSAnnounce(self.savedTable.editing ? @"Reordering saved places." : @"Done reordering.");
+    if (!self.savedReordering) [self reconfigureVisibleSavedRows];
+    LSAnnounce(self.savedReordering ? @"Reordering saved places." : @"Done reordering.");
 }
 
 #pragma mark - Rows
@@ -1264,7 +1278,7 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
     cell.accessoryView = cell.moreButton;
     cell.accessoryType = UITableViewCellAccessoryNone;
     // Only while reordering: a row that kept it was once left with a handle after a delete.
-    cell.showsReorderControl = saved && self.savedTable.editing;
+    cell.showsReorderControl = saved && self.savedReordering;
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     cell.accessibilityLabel = name;
     cell.accessibilityValue = [spoken componentsJoinedByString:@", "];
@@ -1384,6 +1398,7 @@ static UIImage *LSSavedRenderPin(UIImage *glyph, UIColor *color, UIGraphicsImage
 // Undo toasts sit just above the list's bottom edge, which stays clear of the floating footer.
 // Created on first use: the table only joins the view hierarchy after buildSavedUI.
 - (nullable UIView *)savedToastAnchorView {
+    if (self.sheetShown) return [self toastAnchorView];
     UIView *host = self.savedTable.superview;
     if (!host || ![host isDescendantOfView:self.view]) return nil;
     if (self.savedToastAnchor.superview != host) {

@@ -137,7 +137,19 @@ On Windows, run `Get-FileHash LocationSpoofer.dylib` in PowerShell and compare t
 
 **Open the picker** by tapping the floating **Location** button. If you've hidden the button, hold **three fingers** on the screen for a moment instead.
 
-The picker has three tabs: **Location** for one spot, **Route** for a trip, and **Saved** for the places and routes you keep. The header always shows what the app sees right now: **Off**, **Holding location**, **Moving** or **Paused**, and while a route waits, what for and how much longer: **Red light 0:29**.
+The picker is one full map with a panel in front of it. The three tabs are at the bottom of the panel, within reach of your thumb: **Location** for one spot, **Route** for a trip, and **Saved** for the places and routes you keep.
+
+**Drag the panel** to the height you need:
+
+| | Low | Half | Full |
+|---|---|---|---|
+| **Location** | The place and **Apply location** | Search, coordinates, saving and links | The same: it all fits at half |
+| **Route** | Distance and time with **Start route**, or the time left and the controls while a route plays | From, the stops and To | The whole planner |
+| **Saved** | Only the tabs, for a look at the map | The first rows | The whole list, scrolling |
+
+Tapping the handle switches heights too, and each tab keeps the height you left it at until you close the picker. A phone on its side has room for a panel beside the map instead.
+
+The header always shows what the app sees right now: **Off**, **Holding location**, **Moving** or **Paused**, and while a route waits, what for and how much longer: **Red light 0:29**.
 
 <details>
 <summary><b>Everything the floating button can do</b></summary>
@@ -168,7 +180,7 @@ The picker has three tabs: **Location** for one spot, **Route** for a trip, and 
 <p align="center"><img src="assets/readme/guide-location.svg" width="100%" alt="Guide: search for a place or tap a category, pick a result, then apply it so the app sees you there."></p>
 
 1. **Find the spot.** Search, tap a category such as **Coffee** or **Hotels**, tap the map to drop a pin, or use **Coordinates**, **Link** or **My location**.
-2. **Check it.** The card shows the place name and its coordinates. Drag the pin to fine-tune it.
+2. **Check it.** The panel shows the place name and its coordinates. Drag the pin to fine-tune it.
 3. **Tap Apply location.** The header changes to **Holding location** and the app sees you there. The same button now reads **Back to** and the app's name: tap it and carry on.
 
 **Turn off** at the bottom always stops spoofing, and the app gets its real location again. The message offers **Apply again**, or **Resume route** when a route was under way.
@@ -178,8 +190,8 @@ The picker has three tabs: **Location** for one spot, **Route** for a trip, and 
 
 <br>
 
-- **The map fills the picker**, with the header, the place card and the buttons floating over it on glass (Liquid Glass on iOS 26, a blur before that).
-- **The header shows what is applied now**, separately from the spot you're looking at. Touch and hold it to copy the coordinates being held. A playing route adds the time left and a thin progress bar there; on the Route tab the card has them.
+- **The map fills the picker** on every tab, with the header and the panel floating over it on glass (Liquid Glass on iOS 26, a blur before that). At full height the panel is solid, so it's easy to read. The map keeps what you were looking at clear of the panel.
+- **The header shows what is applied now**, separately from the spot you're looking at. Touch and hold it to copy the coordinates being held. A playing route adds the time left and a thin progress bar there; on the Route tab the panel has them.
 - **Search suggests places as you type**, with the matching text in bold and the distance and direction: from the applied location while the map shows it, as on the Saved tab, otherwise from the centre of the map. The list says which. Before you type, it offers categories: Coffee, Restaurants, Hotels, Parks and more.
   - **My real location** finds where the phone really is, using the access the app already has, and **Applied location** is the spot the app sees now. Both work for a location, From, To and stops, and say why when there is nothing to use.
   - Pasted coordinates or a map link turn into a **Use …** row.
@@ -201,7 +213,7 @@ The picker has three tabs: **Location** for one spot, **Route** for a trip, and 
 3. **Set the speed and motion:** drag the slider, tap Walk (5 km/h), Jog (8), Run (12), Bike (15) or Drive (50) under it, or tap the number and type. Then **Steady speed** or **Smooth**, and how much the speed varies.
 4. **Tap Start route** (or **Replace with this route** when something is already applied).
 
-While it plays, the top of the Route tab shows the **time left**, your speed, the arrival time and a progress bar with the stops marked. **Slower** and **Faster** change the speed live.
+While it plays, the panel goes low and shows the **time left**, your speed, the arrival time and a progress bar with the stops marked. Under them are the schedule, **Slower**, **Pause**, **Faster** and **Turn off**.
 
 <details>
 <summary><b>Planning a route</b></summary>
@@ -212,7 +224,7 @@ While it plays, the top of the Route tab shows the **time left**, your speed, th
 - **Stops:** with From and To set, a new stop goes where it's on the way, not to the end. **Put last** in the message moves it there. Each stop's menu can change it, move it earlier or later, or remove it. Pins can be dragged, and **Reverse the route** flips From, To and the stops.
 - **Undo:** the arrow in the corner of the map takes back your last change, up to 30 in a row: a moved pin, a new From or To, stops, a reversed route, paths, drawings, speeds, waits, the type of a place, and an import or a saved route that replaced your plan. The route from before comes straight back, without looking it up again.
 - **Streets on foot** and **Roads** come from Apple Maps, leg by leg through every stop, and are fetched again when you change what to follow. On foot, the way goes on in a straight line to the pin itself when it's off the street, up to 150 m, such as inside a building.
-- A **Straight line** follows no streets: it runs from one place to the next and needs no connection. **Draw on the map** shapes it: tap along the way in order, with **Undo** for the last point, then **Done**. Zoom in to draw through a building. The points you draw belong to the line and don't count as stops.
+- A **Straight line** follows no streets: it runs from one place to the next and needs no connection. **Draw on the map** shapes it, with the panel out of the way: tap along the way in order, with **Undo** for the last point, then **Done**. Zoom in to draw through a building. The points you draw belong to the line and don't count as stops.
 - **Speeds:** Walk 5 km/h, Jog 8 km/h, Run 12 km/h, Bike 15 km/h and Drive 50 km/h are notches on the slider: you feel a tick at each, and it holds on to them a little. In between you get round values, and the number takes anything from 1 to 500 km/h (1 to 310 mph). The trip time follows while you drag. The speed is separate from what you follow, so Bike is a speed, not cycling directions. Imported tracks with times also offer **Recorded**, which replays the trip at its own pace.
 - **A different way for each leg.** With stops, each leg (From to the first stop, stop to stop, the last stop to To) can go its own way, for example drive to a car park, walk to a stop, then drive on.
   - The row under From and under each stop shows how the next leg goes, with a walking, car or arrow marker on the line.
@@ -265,11 +277,11 @@ Turning on the limits or the lights also turns on **Smooth** motion, so the loca
 
 <br>
 
-- **The planner folds into one line.** **Edit route** opens it again and **Done** folds it. Until then, taps on the map and its pins change nothing, so a stray tap can't replace the route.
+- **The planner folds into one line.** **Edit route** opens it again at full height and **Done** folds it. Until then, taps on the map and its pins change nothing, so a stray tap can't replace the route.
 - **On the map,** a new route draws itself in, the part already travelled turns grey, and passed stops become checkmarks. The applied position has its own marker.
 - **Live changes:** **Slower** and **Faster** change the speed without restarting. On a leg with its own speed they step that leg's speed, and the card says **on this leg**. Changes to motion, waits or speed apply to the route that is playing.
 - **The numbers agree:** the time left, **Finish in** and exported files all time each leg at its own speed, the same way playback does. The countdown keeps going while the route waits at a stop.
-- **Pause / Resume**, **Hold here** and **Turn off** each do something different, and route controls stay available from the Location and Saved tabs through a labelled menu.
+- **Pause / Resume**, **Hold here** (further up in the panel) and **Turn off** each do something different, and route controls stay available from the Location and Saved tabs through a labelled menu.
 - **Arriving** holds the destination and keeps it, even with the picker closed. **Replay route** starts the same path again from From.
 - **Paused** locations report a speed of zero.
 - **Leaving the app** pauses playback, and it resumes when you come back. A route you paused yourself stays paused.
@@ -490,7 +502,7 @@ Tap the **gear** in the picker's header. Every change applies right away, in the
 
 - The gray dot uses the permission the app already has. LSpoof never asks for location permission itself.
 - It has its own button to centre the map on it, and a message when it isn't available.
-- Updates stop when the picker closes, the app goes to the background, or the Saved tab is showing.
+- Updates stop when the picker closes or the app goes to the background.
 
 </details>
 
@@ -502,7 +514,7 @@ Tap the **gear** in the picker's header. Every change applies right away, in the
 - **Text:** Dynamic Type (layouts restack at accessibility sizes), wrapping labels and Bold Text. Button and navigation text scales within limits so actions stay reachable on small screens.
 - **Colour:** semantic light and dark colours with Increase Contrast variants. State is never shown by colour alone, and Differentiate Without Color adds symbols and outlines.
 - **Motion and transparency:** Reduce Motion swaps springs and moving effects for fades, and Reduce Transparency makes glass surfaces solid.
-- **VoiceOver and Voice Control:** names, values and custom actions throughout, with at least 44-point touch targets.
+- **VoiceOver and Voice Control:** names, values and custom actions throughout, such as swiping up or down on the panel's handle to change its height, with at least 44-point touch targets.
 - **Keyboard:** keyboard-aware scrolling, Escape and back to dismiss, **⌘1/⌘2/⌘3** for the tabs, **⌘F** to search, **⌘Z** to undo in the planner and in Settings, and **⌘S** to save a schedule.
 - **No gestures required:** coordinate entry and row menus offer alternatives to map gestures and drag-to-reorder.
 
