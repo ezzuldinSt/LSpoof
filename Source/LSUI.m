@@ -380,7 +380,7 @@ UIButton *LSIconButton(NSString *symbol, NSString *accessibilityLabel) {
 UIButton *LSTransportButton(NSString *symbol, NSString *label, CGFloat diameter, BOOL prominent) {
     UIButtonConfiguration *config = prominent ? UIButtonConfiguration.filledButtonConfiguration : UIButtonConfiguration.grayButtonConfiguration;
     config.image = [UIImage systemImageNamed:symbol];
-    config.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration configurationWithPointSize:prominent ? 26 : 20 weight:UIImageSymbolWeightBold];
+    config.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration configurationWithPointSize:diameter < 44 ? (prominent ? 17 : 12) : (prominent ? 26 : 20) weight:UIImageSymbolWeightBold];
     config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
     config.baseBackgroundColor = prominent ? LSFillColor(LSRouteColor()) : UIColor.tertiarySystemFillColor;
     config.baseForegroundColor = prominent ? UIColor.whiteColor : UIColor.labelColor;
