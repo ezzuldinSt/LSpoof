@@ -48,6 +48,7 @@ LocationSpoofer_FILES = \
 	Source/LSMiniPlayer.m \
 	Source/LSGlassSheet.m \
 	Source/LSFadingScroll.m \
+	Source/LSOverlayRoot.m \
 	Source/MapPickerViewController.m \
 	Source/MapPickerViewController+Route.m \
 	Source/MapPickerViewController+Draw.m \
